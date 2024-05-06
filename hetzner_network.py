@@ -2,9 +2,9 @@
 
 import ipaddress
 import json
-from pathlib import Path
 import re
 import subprocess
+from pathlib import Path
 
 
 def ip_info(*args):
@@ -25,19 +25,25 @@ def network_config(private_subnet, guest_ipv6):
     nic = route["dev"]
     if not (Path("/sys/class/net") / nic / "device").exists():
         raise ValueError("the rescue uplink must be a physical Ethernet interface")
-    link, = ip_info("address", "show", "dev", nic)
+    (link,) = ip_info("address", "show", "dev", nic)
     mac = link["address"]
     if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
         raise ValueError("expected a 48-bit Ethernet address")
     addresses = [a for a in link["addr_info"] if a["scope"] == "global"]
-    public, = [ipaddress.IPv4Interface(f"{a['local']}/{a['prefixlen']}")
-               for a in addresses if a["family"] == "inet"]
+    (public,) = [
+        ipaddress.IPv4Interface(f"{a['local']}/{a['prefixlen']}")
+        for a in addresses
+        if a["family"] == "inet"
+    ]
     gateway = ipaddress.IPv4Address(route["gateway"])
     subnet = ipaddress.IPv4Network(private_subnet)
-    if subnet.prefixlen > 30 or not any(subnet.subnet_of(ipaddress.IPv4Network(n))
-                                       for n in ("10.0.0.0/8",
-                                                 "172.16.0.0/12", "192.168.0.0/16")):
-        raise ValueError("guest subnet must be RFC 1918 with room for a gateway and a guest")
+    if subnet.prefixlen > 30 or not any(
+        subnet.subnet_of(ipaddress.IPv4Network(n))
+        for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    ):
+        raise ValueError(
+            "guest subnet must be RFC 1918 with room for a gateway and a guest"
+        )
     if subnet.overlaps(public.network) or gateway in subnet:
         raise ValueError("guest subnet overlaps the uplink")
 
@@ -58,15 +64,20 @@ iface vmbr0 inet static
     post-up ip route replace default via {gateway} dev vmbr0
 """
     v6route = default_route("-6", optional=True)
-    ipv6 = [ipaddress.IPv6Interface(f"{a['local']}/{a['prefixlen']}")
-            for a in addresses if a["family"] == "inet6"]
+    ipv6 = [
+        ipaddress.IPv6Interface(f"{a['local']}/{a['prefixlen']}")
+        for a in addresses
+        if a["family"] == "inet6"
+    ]
     if v6route or ipv6:
         if len(ipv6) != 1 or not v6route or v6route["dev"] != nic:
-            raise ValueError("expected one global IPv6 address and default route on the uplink")
+            raise ValueError(
+                "expected one global IPv6 address and default route on the uplink"
+            )
         interfaces += f"""
 iface vmbr0 inet6 static
     address {ipv6[0]}
-    gateway {ipaddress.IPv6Address(v6route['gateway'])}
+    gateway {ipaddress.IPv6Address(v6route["gateway"])}
 """
 
     nat = f"POSTROUTING -s {subnet} -o vmbr0 -j MASQUERADE"
@@ -86,13 +97,26 @@ iface vmbr1 inet static
     sysctl = "net.ipv4.ip_forward=1\n"
     if guest_ipv6:
         guest = ipaddress.IPv6Network(guest_ipv6)
-        if (not ipv6 or not guest.subnet_of(ipv6[0].network)
-                or ipv6[0].ip in guest or guest.prefixlen > 126):
-            raise ValueError("guest IPv6 prefix must be a separate subnet within the routed allocation")
-        interfaces += f"\niface vmbr1 inet6 static\n    address {guest[1]}/{guest.prefixlen}\n"
+        if (
+            not ipv6
+            or not guest.subnet_of(ipv6[0].network)
+            or ipv6[0].ip in guest
+            or guest.prefixlen > 126
+        ):
+            raise ValueError(
+                "guest IPv6 prefix must be a separate subnet within the routed allocation"
+            )
+        interfaces += (
+            f"\niface vmbr1 inet6 static\n    address {guest[1]}/{guest.prefixlen}\n"
+        )
         sysctl += "net.ipv6.conf.all.forwarding=1\n"
 
-    return mac, str(public.ip), interfaces + "\nsource /etc/network/interfaces.d/*\n", sysctl
+    return (
+        mac,
+        str(public.ip),
+        interfaces + "\nsource /etc/network/interfaces.d/*\n",
+        sysctl,
+    )
 
 
 def resolvers():
@@ -108,4 +132,6 @@ def resolvers():
                     servers.append(f"nameserver {address}\n")
         if servers:
             return "".join(servers[:3])
-    raise ValueError("no usable upstream nameserver in the rescue resolver configuration")
+    raise ValueError(
+        "no usable upstream nameserver in the rescue resolver configuration"
+    )
