@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # Install the tools needed to prepare and boot the unattended ISO in rescue.
 set -euo pipefail
 # shellcheck source=/dev/null

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Apply the rescue network settings before the installed node starts networking."""
 
 import json
