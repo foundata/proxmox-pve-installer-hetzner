@@ -92,10 +92,10 @@ iface vmbr1 inet static
     bridge-ports none
     bridge-stp off
     bridge-fd 0
-    post-up iptables -t nat -C {nat} || iptables -t nat -A {nat}
-    post-down iptables -t nat -D {nat}
-    post-up iptables -t raw -C {zone} || iptables -t raw -I {zone}
-    post-down iptables -t raw -D {zone}
+    post-up iptables-legacy -t nat -C {nat} || iptables-legacy -t nat -A {nat}
+    post-down iptables-legacy -t nat -D {nat}
+    post-up iptables-legacy -t raw -C {zone} || iptables-legacy -t raw -I {zone}
+    post-down iptables-legacy -t raw -D {zone}
 """
     sysctl = "net.ipv4.ip_forward=1\n"
     if guest_ipv6:

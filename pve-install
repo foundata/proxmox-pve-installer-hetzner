@@ -21,8 +21,13 @@ from pathlib import Path
 
 from hetzner_network import network_config, resolvers
 
-ISO = "proxmox-ve_8.2-1.iso"
-SHA256 = "d99d182a0df4ba94c27668d3e33d14cc286d775a7bdf571a86c24ea522009e93"
+DEFAULT_ISO = "proxmox-ve_9.2-1.iso"
+# Stable amd64 media from enterprise.proxmox.com/iso and archive.proxmox.com/iso.
+ISO_BY_SHA256 = {
+    "228f948ae696f2448460443f4b619157cab78ee69802acc0d06761ebd4f51c3e": "proxmox-ve_9.0-1.iso",
+    "6d8f5afc78c0c66812d7272cde7c8b98be7eb54401ceb045400db05eb5ae6d22": "proxmox-ve_9.1-1.iso",
+    "4e88fe416df9b527624a175f24c9aa07c714d3332afb1ee3dbf3879573ef2c6c": "proxmox-ve_9.2-1.iso",
+}
 GIB = 1024**3
 
 
@@ -56,8 +61,6 @@ def inspect_disk(arg):
 
 
 def target_disks(args):
-    if Path("/sys/module/zfs").exists() and output("zpool", "list", "-Ho", "name"):
-        raise ValueError("export active ZFS pools in rescue before installing")
     disks = [inspect_disk(arg) for arg in args]
     if disks[0][0] == disks[1][0]:
         raise ValueError("choose two different disks for the mirror")
@@ -99,69 +102,61 @@ def target_files(args, address, interfaces, sysctl):
         "/etc/ssh/sshd_config.d/00-pve-access.conf": "PermitRootLogin prohibit-password\n",
     }
     if args.repository == "no-subscription":
-        files["/etc/apt/sources.list.d/pve-rescue.list"] = (
-            "deb http://download.proxmox.com/debian/pve bookworm pve-no-subscription\n"
+        files["/etc/apt/sources.list.d/proxmox.sources"] = (
+            "Types: deb\nURIs: http://download.proxmox.com/debian/pve\n"
+            "Suites: trixie\nComponents: pve-no-subscription\n"
+            "Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg\n"
         )
     return files
 
 
-def network_package(work, mac, files):
-    # This ISO installs every .deb under /proxmox/packages. The configuration
-    # service runs with the real hardware present and before ifupdown starts.
-    root = work / "network-package"
-    control = root / "DEBIAN/control"
-    control.parent.mkdir(parents=True, mode=0o755)
-    control.write_text(
-        "Package: pve-rescue-network\nVersion: 1\nArchitecture: all\n"
-        "Maintainer: foundata GmbH <info@foundata.com>\n"
-        "Description: Apply the rescue uplink configuration on first boot\n"
+def first_boot(files):
+    # This script is embedded in the ISO. The native first-boot service retries
+    # after a failed boot. Each replacement is atomic on its own filesystem.
+    return (
+        """#!/usr/bin/python3
+import os
+import subprocess
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+"""
+        + f"files = {files!r}\n"
+        + """
+for filename, content in files.items():
+    path = Path(filename)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
+        tmp.write(content)
+        os.fchmod(tmp.fileno(), 0o644)
+    os.replace(tmp.name, path)
+
+# systemd-sysctl can run before the first-boot hook.
+subprocess.run(["sysctl", "-p", "/etc/sysctl.d/90-pve-guest-routing.conf"], check=True)
+subprocess.run(["systemctl", "mask", "--now", "--no-block", "rpcbind.socket", "rpcbind.service"],
+               check=True)
+
+if "/etc/apt/sources.list.d/proxmox.sources" in files:
+    for name in ("pve-enterprise.sources", "ceph.sources"):
+        path = Path("/etc/apt/sources.list.d") / name
+        if path.exists() and "enterprise.proxmox.com" in path.read_text():
+            path.rename(path.with_suffix(".sources.disabled"))
+"""
     )
-    hook = root / "usr/lib/pve-rescue-network/configure.py"
-    hook.parent.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).with_name("first_boot.py"), hook)
-    state = root / "var/lib/pve-rescue-network"
-    state.mkdir(parents=True)
-    (state / "settings.json").write_text(json.dumps({"mac": mac, "files": files}))
-    unit = root / "lib/systemd/system/pve-rescue-network.service"
-    unit.parent.mkdir(parents=True)
-    unit.write_text("""[Unit]
-Description=Configure the Hetzner public uplink and guest bridge
-DefaultDependencies=no
-After=local-fs.target systemd-udev-trigger.service
-Before=network-pre.target networking.service
-ConditionPathExists=!/var/lib/pve-rescue-network/configured
-
-[Service]
-Type=oneshot
-ExecStartPre=/usr/bin/udevadm settle --timeout=30
-ExecStart=/usr/bin/python3 /usr/lib/pve-rescue-network/configure.py
-""")
-    # Make successful configuration a prerequisite of ifupdown on first boot.
-    override = root / "etc/systemd/system/networking.service.d/rescue.conf"
-    override.parent.mkdir(parents=True)
-    override.write_text("[Unit]\nRequires=pve-rescue-network.service\nAfter=pve-rescue-network.service\n")
-    # dpkg preserves modes even for directories shared with the base system.
-    root.chmod(0o755)
-    for directory in root.rglob("*"):
-        if directory.is_dir():
-            directory.chmod(0o755)
-        elif directory != state / "settings.json":
-            directory.chmod(0o644)
-    package = work / "pve-rescue-network_1_all.deb"
-    subprocess.run(["dpkg-deb", "--root-owner-group", "--build", root, package], check=True)
-    return package
 
 
-def root_password():
+def password_hash():
     if not sys.stdin.isatty():
         raise ValueError("run install in an interactive terminal (ssh -t)")
     password = getpass.getpass("New root password for Proxmox PAM login: ")
     if len(password) < 8 or password != getpass.getpass("Confirm new password: "):
         raise ValueError("passwords must match and contain at least eight characters")
-    return password
+    return subprocess.check_output(
+        ["openssl", "passwd", "-6", "-stdin"], text=True, input=password + "\n"
+    ).strip()
 
 
-def answer(args, key, password):
+def answer(args, mac, key, hashed):
     quote = json.dumps
     return f"""[global]
 keyboard = "en-us"
@@ -169,29 +164,39 @@ country = "de"
 fqdn = {quote(args.fqdn)}
 mailto = {quote(args.email)}
 timezone = {quote(args.timezone)}
-root_password = {quote(password)}
-root_ssh_keys = [{quote(key)}]
-reboot_on_error = false
+root-password-hashed = {quote(hashed)}
+root-ssh-keys = [{quote(key)}]
+reboot-on-error = false
+reboot-mode = "power-off"
 
 [network]
 source = "from-dhcp"
+
+[network.interface-name-pinning]
+enabled = true
+[network.interface-name-pinning.mapping]
+"{mac}" = "uplink0"
 
 [disk-setup]
 filesystem = "zfs"
 zfs.raid = "raid1"
 zfs.ashift = 12
-disk_list = ["vda", "vdb"]
+disk-list = ["vda", "vdb"]
+
+[first-boot]
+source = "from-iso"
+ordering = "before-network"
 """
 
 
 def install(args, disks, mac, files, key, uefi):
-    for tool in ("dpkg-deb", "xorriso", "qemu-system-x86_64"):
+    for tool in ("proxmox-auto-install-assistant", "xorriso", "qemu-system-x86_64"):
         if not shutil.which(tool):
             raise ValueError(f"missing {tool}: run ./prepare-rescue.sh first")
     with tempfile.TemporaryDirectory(dir="/root", prefix="pve-install-") as temp:
         work = Path(temp)
-        iso = args.iso or work / ISO
-        if not args.iso:
+        iso = args.iso or work / DEFAULT_ISO
+        if args.iso is None:
             subprocess.run(
                 [
                     "curl",
@@ -202,32 +207,47 @@ def install(args, disks, mac, files, key, uefi):
                     "3",
                     "-o",
                     iso,
-                    f"https://proxmox.ccns.ncku.edu.tw/iso/{ISO}",
+                    f"https://enterprise.proxmox.com/iso/{DEFAULT_ISO}",
                 ],
                 check=True,
             )
         with iso.open("rb") as source:
-            if hashlib.file_digest(source, "sha256").hexdigest() != SHA256:
-                raise ValueError(f"ISO checksum differs from pinned {ISO}")
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        verified_iso = ISO_BY_SHA256.get(digest)
+        if verified_iso is None or (args.iso is None and verified_iso != DEFAULT_ISO):
+            raise ValueError(f"unexpected SHA-256 for {iso.name}: {digest}")
+        print(f"Verified installation media: {verified_iso}")
         if shutil.disk_usage(work).free < 2 * iso.stat().st_size + GIB:
             raise ValueError(
                 "insufficient rescue workspace to build the installation ISO"
             )
         toml = work / "answer.toml"
-        # The original answer format requires a plaintext password. Keep the
-        # answer and prepared ISO inside this root-only temporary directory.
-        toml.write_text(answer(args, key, root_password()), encoding="utf-8")
-        mode = work / "auto-installer-mode.toml"
-        mode.write_text('mode = "iso"\n', encoding="utf-8")
-        package = network_package(work, mac, files)
+        toml.write_text(answer(args, mac, key, password_hash()))
+        hook = work / "first-boot"
+        hook.write_text(first_boot(files))
+        hook.chmod(0o700)
         cdrom = work / "install.iso"
-        shutil.copyfile(iso, cdrom)
-        subprocess.run([
-            "xorriso", "-boot_image", "any", "keep", "-dev", cdrom,
-            "-map", mode, "/auto-installer-mode.toml",
-            "-map", toml, "/answer.toml",
-            "-map", package, f"/proxmox/packages/{package.name}",
-        ], check=True)
+        subprocess.run(
+            ["proxmox-auto-install-assistant", "validate-answer", toml], check=True
+        )
+        subprocess.run(
+            [
+                "proxmox-auto-install-assistant",
+                "prepare-iso",
+                iso,
+                "--fetch-from",
+                "iso",
+                "--answer-file",
+                toml,
+                "--on-first-boot",
+                hook,
+                "--tmp",
+                work,
+                "--output",
+                cdrom,
+            ],
+            check=True,
+        )
         subprocess.run(
             [
                 "xorriso",
@@ -323,8 +343,7 @@ def install(args, disks, mac, files, key, uefi):
                 finally:
                     if vm.poll() is None:
                         vm.kill()
-            result = log.read()
-            if b"INFO: Installation done." not in result or b"Installation done, rebooting..." not in result:
+            if b"Installation done, powering off..." not in log.read():
                 raise ValueError(
                     f"installer success was not confirmed; inspect {log.name}"
                 )
@@ -347,16 +366,20 @@ def main():
         choices=["enterprise", "no-subscription"],
         default="no-subscription",
     )
-    p.add_argument("--iso", type=Path, help=f"existing local copy of {ISO}")
+    p.add_argument(
+        "--iso",
+        type=Path,
+        help=f"local Proxmox VE ISO (default: download {DEFAULT_ISO})",
+    )
     args = p.parse_args()
     if (
         os.geteuid()
         or platform.machine() != "x86_64"
         or not Path("/root/.oldroot/nfs").is_dir()
-        or platform.freedesktop_os_release().get("VERSION_CODENAME") != "bookworm"
+        or platform.freedesktop_os_release().get("VERSION_CODENAME") != "trixie"
         or not Path("/dev/kvm").is_char_device()
     ):
-        p.error("requires root in amd64 Hetzner Debian bookworm rescue with KVM enabled")
+        p.error("requires root in amd64 Hetzner Debian 13 rescue with KVM enabled")
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     if not re.fullmatch(rf"{label}(?:\.{label})+", args.fqdn) or len(args.fqdn) > 253:
         p.error("use a lowercase, fully qualified DNS hostname")
@@ -377,8 +400,13 @@ def main():
     )
     files = target_files(args, address, interfaces, sysctl)
     uefi = Path("/sys/firmware/efi").is_dir()
+    secure_boot = Path(
+        "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    )
+    if secure_boot.is_file() and secure_boot.read_bytes()[4:5] == bytes([1]):
+        p.error("this installation path requires Secure Boot to be disabled")
     print(
-        f"{args.fqdn} | {ISO} | {'UEFI' if uefi else 'BIOS'} | ZFS RAID1 | {args.repository}"
+        f"{args.fqdn} | {args.iso or DEFAULT_ISO} | {'UEFI' if uefi else 'BIOS'} | ZFS RAID1 | {args.repository}"
     )
     for path, node in disks:
         print(f"{path}: {node['model']} {node['serial']} ({node['size']} bytes)")

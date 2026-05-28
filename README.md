@@ -38,6 +38,11 @@ root password, and prints both resolved disk paths for confirmation. When
 installation finishes, boot from the mirror. Log in using the SSH public key
 and tunnel the web interface with `ssh -L 8006:127.0.0.1:8006 root@SERVER_IP`.
 
+The installer also recognizes the stable amd64 ISOs for 9.0-1, 9.1-1 and 9.2-1
+by checksum. Installation with those images is untested.
+[Current Proxmox ISOs](https://enterprise.proxmox.com/iso/) ·
+[Proxmox ISO archive](https://archive.proxmox.com/iso/)
+
 ## Licensing, copyright<a id="licensing-copyright"></a>
 
 <!--REUSE-IgnoreStart-->

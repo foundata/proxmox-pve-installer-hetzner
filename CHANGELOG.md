@@ -12,6 +12,9 @@ and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## Unreleased
 
-- Nothing worth mentioning right now. Initial development towards 1.0.0.
+### Added
+
+- Accept earlier stable Proxmox VE 9 amd64 images with `--iso` using their
+  published SHA-256 checksums.
