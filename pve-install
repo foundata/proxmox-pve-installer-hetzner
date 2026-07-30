@@ -20,6 +20,7 @@ import tempfile
 from pathlib import Path
 
 from hetzner_network import network_config, resolvers
+from pve_boot import pin_root_pool
 
 DEFAULT_ISO = "proxmox-ve_9.2-1.iso"
 # Stable amd64 media from enterprise.proxmox.com/iso and archive.proxmox.com/iso.
@@ -111,38 +112,8 @@ def target_files(args, address, interfaces, sysctl):
 
 
 def first_boot(files):
-    # This script is embedded in the ISO. The native first-boot service retries
-    # after a failed boot. Each replacement is atomic on its own filesystem.
-    return (
-        """#!/usr/bin/python3
-import os
-import subprocess
-from pathlib import Path
-from tempfile import NamedTemporaryFile
-
-"""
-        + f"files = {files!r}\n"
-        + """
-for filename, content in files.items():
-    path = Path(filename)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
-        tmp.write(content)
-        os.fchmod(tmp.fileno(), 0o644)
-    os.replace(tmp.name, path)
-
-# systemd-sysctl can run before the first-boot hook.
-subprocess.run(["sysctl", "-p", "/etc/sysctl.d/90-pve-guest-routing.conf"], check=True)
-subprocess.run(["systemctl", "mask", "--now", "--no-block", "rpcbind.socket", "rpcbind.service"],
-               check=True)
-
-if "/etc/apt/sources.list.d/proxmox.sources" in files:
-    for name in ("pve-enterprise.sources", "ceph.sources"):
-        path = Path("/etc/apt/sources.list.d") / name
-        if path.exists() and "enterprise.proxmox.com" in path.read_text():
-            path.rename(path.with_suffix(".sources.disabled"))
-"""
-    )
+    template = Path(__file__).with_name("first_boot.py").read_text()
+    return "#!/usr/bin/python3\n" + template + f"\nconfigure({files!r})\n"
 
 
 def password_hash():
@@ -190,7 +161,14 @@ ordering = "before-network"
 
 
 def install(args, disks, mac, files, key, uefi):
-    for tool in ("proxmox-auto-install-assistant", "xorriso", "qemu-system-x86_64"):
+    for tool in (
+        "proxmox-auto-install-assistant",
+        "xorriso",
+        "qemu-system-x86_64",
+        "mtype",
+        "mcopy",
+        "mdir",
+    ):
         if not shutil.which(tool):
             raise ValueError(f"missing {tool}: run ./prepare-rescue.sh first")
     with tempfile.TemporaryDirectory(dir="/root", prefix="pve-install-") as temp:
@@ -415,6 +393,7 @@ def main():
         with open("/run/lock/pve-rescue-install.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             install(args, disks, mac, files, key, uefi)
+            pin_root_pool([path for path, _ in disks], uefi)
         print(
             f"Installer finished. Reboot from the mirror, then connect with:\n"
             f"ssh -L 8006:127.0.0.1:8006 root@{address}\nOpen https://localhost:8006/"

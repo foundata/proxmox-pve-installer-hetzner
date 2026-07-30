@@ -28,4 +28,4 @@ EOF
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -o APT::Update::Error-Mode=any
 apt-get install -y --no-install-recommends proxmox-auto-install-assistant xorriso \
-    qemu-system-x86 ovmf openssl openssh-client
+    qemu-system-x86 ovmf openssl openssh-client mtools
