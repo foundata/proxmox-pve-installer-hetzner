@@ -1,47 +1,147 @@
-# Install Proxmox VE on a Hetzner dedicated server
+# Proxmox VE on a Hetzner dedicated root server
 
 <!--
 SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
+Install a standalone Proxmox VE node with a two-disk ZFS boot mirror from the
+Hetzner Linux rescue system. The installer runs the pinned official ISO under
+KVM and passes through the two disks you select. Both boot partitions select the
+new pool by GUID so another drive can hold a pool with the same name. On the
+first physical boot, Proxmox configures the public uplink, guest networking,
+package sources and management access before starting the network.
+
 ## Table of contents<a id="table-of-contents"></a>
 
-- [Install from rescue](#install-from-rescue)
+- [From rescue to first login](#from-rescue-to-first-login)
+- [Network and repository settings](#network-and-repository-settings)
+- [Verification and recovery](#verification-and-recovery)
 - [Licensing, copyright](#licensing-copyright)
   - [Trademarks](#trademarks)
 - [Author information](#author-information)
 
-## Install from rescue<a id="install-from-rescue"></a>
+## From rescue to first login<a id="from-rescue-to-first-login"></a>
 
-Install to two disks as a ZFS mirror from the Hetzner Linux rescue system.
-Copy this checkout and your SSH public key into a private directory in rescue.
-The two target disks will be erased. Identify them by model and serial number
-with `lsblk -d -o NAME,MODEL,SERIAL,SIZE`.
+1. Activate **Linux 64-bit** rescue in Hetzner Robot and reboot the server. Use
+   the Debian 13 rescue image on an x86-64 server with KVM, a single physical
+   uplink, a primary IPv4 address and two writable disks. Boot rescue in the
+   firmware mode you intend to keep, either legacy BIOS or UEFI with Secure Boot
+   disabled. Allow about 6 GiB of rescue workspace for ISO preparation and 8 GiB
+   of available RAM after preparation.
 
-Run these commands as root in a Bash shell. Replace both disk paths, the
-hostname, the notification address and the public-key path.
+2. Copy the installer and your SSH **public** key from your workstation. Set
+   `server` to the server address.
 
-```bash
-options=(
-    --disk /dev/disk/by-id/FIRST_DISK /dev/disk/by-id/SECOND_DISK
-    --fqdn pve01.example.org --email ops@example.org
-    --ssh-key /root/admin.pub
-)
-./pve-install plan "${options[@]}"
-./prepare-rescue.sh
-./pve-install install "${options[@]}"
-```
+   ```sh
+   server=192.0.2.10
+   ssh root@"$server" 'mkdir -p -m 700 /root/pve-install'
+   scp pve-install prepare-rescue.sh hetzner_network.py pve_boot.py first_boot.py \
+       root@"$server":/root/pve-install/
+   scp ~/.ssh/id_ed25519.pub root@"$server":/root/pve-install/admin.pub
+   ssh -t root@"$server"
+   ```
 
-The installer checks the ISO against its expected SHA-256, asks for a new
-root password, and prints both resolved disk paths for confirmation. When
-installation finishes, boot from the mirror. Log in using the SSH public key
-and tunnel the web interface with `ssh -L 8006:127.0.0.1:8006 root@SERVER_IP`.
+3. In rescue, identify both disks by model, serial and capacity. Check the
+   boot order if the machine contains another operating system. The capacity
+   of the smaller disk limits the mirror.
+
+   ```sh
+   cd /root/pve-install
+   lsblk -o NAME,TYPE,SIZE,MODEL,SERIAL,FSTYPE,LABEL,MOUNTPOINTS
+   ls -l /dev/disk/by-id/
+   ```
+
+4. Set the node's final hostname, notification address and both whole-disk paths
+   in this Bash example. Run `plan` to inspect the disks, uplink MAC, addresses,
+   gateway and guest bridge before preparing packages or writing to the mirror.
+
+   ```bash
+   options=(
+       --disk /dev/disk/by-id/ata-FIRST_DISK_SERIAL /dev/disk/by-id/ata-SECOND_DISK_SERIAL
+       --fqdn pve01.example.org
+       --email ops@example.org
+       --ssh-key admin.pub
+       --timezone Europe/Berlin
+   )
+   ./pve-install plan "${options[@]}"
+   ./prepare-rescue.sh
+   ./pve-install install "${options[@]}"
+   ```
+
+   Run the installation in a persistent terminal such as `tmux` if the SSH
+   connection is unreliable. Enter a fresh root password for the web login. The
+   final prompt identifies both devices that will be **erased**. The serial log
+   under `/root/pve-console-*.log` records the installer's progress.
+
+5. Once the installer confirms success on both boot partitions, boot from the
+   mirror with `systemctl reboot`. Use your SSH key to forward the web interface
+   to your workstation. Rescue and the installed system have different SSH host
+   keys. The Hetzner KVM console can display the installed fingerprint with
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` if SSH reports a change.
+
+   ```sh
+   ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@"$server"
+   ```
+
+   Open **<https://localhost:8006/**> and sign in as `root@pam` with the new
+   password. The PVE web and SPICE proxies listen on loopback. Root SSH uses
+   public-key authentication. The standalone configuration masks rpcbind. To
+   use storage that requires it, unmask `rpcbind.service` and `rpcbind.socket`.
+
+## Network and repository settings<a id="network-and-repository-settings"></a>
+
+|         Setting          | Installed configuration |
+| ------------------------ | ----------------------- |
+| Public uplink            | The rescue NIC's MAC is pinned to `uplink0`. The host uses `vmbr0` with its main IPv4 as a /32, a host route to the gateway and an optional global IPv6 address. Upstream DNS comes from rescue. |
+| Private guests           | Attach guests to `vmbr1`. The default is `192.168.20.0/24`, with gateway `192.168.20.1` and outbound IPv4 masquerading. Configure guest addresses and DNS statically. Use `--guest-subnet` for a different RFC 1918 network. |
+| Routed guest IPv6        | Optionally pass `--guest-ipv6` with a subprefix of the server's routed allocation that excludes the host address. Assign guests addresses from that prefix and use its first host address as their gateway. Inbound IPv6 is routable. Configure guest firewall policy before exposing services. |
+| Package updates          | The default enables the signed `pve-no-subscription` repository. Use `--repository enterprise` with a Proxmox subscription. Debian's installed sources are preserved. |
+| Local installation media | `--iso /path/to/proxmox-ve.iso` accepts a local amd64 release ISO by its published SHA-256, even if you renamed the file. Omit `--iso` to download the default image. |
+
+Use `vmbr1` for ordinary guests. Attaching guests to `vmbr0` puts their MACs on
+the provider network and requires the corresponding Hetzner IP/MAC
+configuration. For host or guest filtering, use the Proxmox firewall. On a
+remotely managed node, allow your administration source to reach SSH before
+enabling a default drop policy.
+[Hetzner networking](https://docs.hetzner.com/robot/dedicated-server/network/net-config-debian-ubuntu/)
+· [Proxmox firewall](https://pve.proxmox.com/pve-docs/chapter-pve-firewall.html)
+
+## Verification and recovery<a id="verification-and-recovery"></a>
 
 The installer also recognizes the stable amd64 ISOs for 9.0-1, 9.1-1 and 9.2-1
 by checksum. Installation with those images is untested.
 [Current Proxmox ISOs](https://enterprise.proxmox.com/iso/) ·
 [Proxmox ISO archive](https://archive.proxmox.com/iso/)
+
+After boot, these commands check the installed kernel, root mirror, synchronized
+boot partitions, routes, management listeners and signed update sources.
+
+```sh
+pveversion
+zpool status -P rpool
+proxmox-boot-tool status
+ip -br address
+ip route
+ip -6 route
+ss -lnt
+systemctl --failed
+apt-get update
+```
+
+If installation stops, inspect the rescue serial log before rebooting. Running
+`install` again performs a fresh installation and asks for disk confirmation
+again. If the node boots but networking fails, use the KVM console to check
+`journalctl -b -u proxmox-first-boot-network-pre -u networking`, the MAC of
+`uplink0` and the routes on `vmbr0`. If another OS starts, select one of the
+chosen mirror disks in the firmware. To return to rescue, activate it again in
+Robot and reset. Rescue files and logs are temporary.
+
+The installer uses Proxmox's answer-file format, serial installer and
+pre-network first-boot service. The repository pins the amd64 ISO digests and
+the rescue APT signing key.
+[Proxmox automated installation](https://pve.proxmox.com/wiki/Automated_Installation)
+· [Official ISO and checksums](https://enterprise.proxmox.com/iso/)
 
 ## Licensing, copyright<a id="licensing-copyright"></a>
 
