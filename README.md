@@ -15,6 +15,7 @@ package sources and management access before starting the network.
 ## Table of contents<a id="table-of-contents"></a>
 
 - [From rescue to first login](#from-rescue-to-first-login)
+- [Disk firmware and Secure Boot](#disk-firmware-and-secure-boot)
 - [Network and repository settings](#network-and-repository-settings)
 - [Verification and recovery](#verification-and-recovery)
 - [Licensing, copyright](#licensing-copyright)
@@ -25,10 +26,9 @@ package sources and management access before starting the network.
 
 1. Activate **Linux 64-bit** rescue in Hetzner Robot and reboot the server. Use
    the Debian 13 rescue image on an x86-64 server with KVM, a single physical
-   uplink, a primary IPv4 address and two writable disks. Boot rescue in the
-   firmware mode you intend to keep, either legacy BIOS or UEFI with Secure Boot
-   disabled. Allow about 6 GiB of rescue workspace for ISO preparation and 8 GiB
-   of available RAM after preparation.
+   uplink, a primary IPv4 address and two writable disks. Keep Secure Boot
+   disabled so Robot rescue remains available. Allow about 6 GiB of rescue
+   workspace for ISO preparation and 8 GiB of available RAM after preparation.
 
 2. Copy the installer and your SSH **public** key from your workstation. Set
    `server` to the server address.
@@ -53,11 +53,14 @@ package sources and management access before starting the network.
    ```
 
 4. Set the node's final hostname, notification address and both whole-disk paths
-   in this Bash example. Run `plan` to inspect the disks, uplink MAC, addresses,
-   gateway and guest bridge before preparing packages or writing to the mirror.
+   in this Bash example. Run `plan` to inspect the rescue and disk boot modes,
+   disks, uplink MAC, addresses, gateway and guest bridge before writing to the
+   mirror. If the disks must boot in a different firmware mode from rescue,
+   change `auto` to `bios` or `uefi` in the shared options.
 
    ```bash
    options=(
+       --target-firmware auto
        --disk /dev/disk/by-id/ata-FIRST_DISK_SERIAL /dev/disk/by-id/ata-SECOND_DISK_SERIAL
        --fqdn pve01.example.org
        --email ops@example.org
@@ -74,10 +77,11 @@ package sources and management access before starting the network.
    final prompt identifies both devices that will be **erased**. The serial log
    under `/root/pve-console-*.log` records the installer's progress.
 
-5. Once the installer confirms success on both boot partitions, boot from the
-   mirror with `systemctl reboot`. Use your SSH key to forward the web interface
-   to your workstation. Rescue and the installed system have different SSH host
-   keys. The Hetzner KVM console can display the installed fingerprint with
+5. Once the installer confirms success on both boot partitions, reboot with
+   `systemctl reboot` and select either mirror disk in the mode printed by the
+   installer. Use your SSH key to forward the web interface to your workstation.
+   Rescue and the installed system have different SSH host keys. The Hetzner
+   KVM console can display the installed fingerprint with
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` if SSH reports a change.
 
    ```sh
@@ -88,6 +92,41 @@ package sources and management access before starting the network.
    password. The PVE web and SPICE proxies listen on loopback. Root SSH uses
    public-key authentication. The standalone configuration masks rpcbind. To
    use storage that requires it, unmask `rpcbind.service` and `rpcbind.socket`.
+
+## Disk firmware and Secure Boot<a id="disk-firmware-and-secure-boot"></a>
+
+`--target-firmware` selects the bootloader installed on **both** mirror disks.
+The default is `auto`. Both `plan` and `install` print how rescue started,
+the resolved disk mode and the mode to select on the next physical boot.
+
+| Rescue started in | `auto` (or omit option) | `bios` | `uefi` |
+| ----------------- | ----------------------- | ------ | ------ |
+| Legacy BIOS       | BIOS                    | BIOS   | UEFI   |
+| UEFI              | UEFI                    | BIOS   | UEFI   |
+
+For example, if rescue used legacy PXE and you intend to boot the disks with
+UEFI, set `--target-firmware uefi` for both commands. Confirm the server
+supports the selected mode and use its firmware setup or one-time boot menu to
+select the disk. A BIOS target requires legacy boot support (CSM on UEFI
+hardware). Some Hetzner models support UEFI only.
+[Hetzner UEFI guide](https://docs.hetzner.com/robot/dedicated-server/operating-systems/uefi/)
+
+**Keep Secure Boot disabled for a UEFI target.** Hetzner documents that enabling
+it prevents Robot rescue from starting. This installer supports the standard
+Proxmox ZFS boot chain with Secure Boot off. The UEFI installation uses
+temporary EFI variables and checks the fallback loader at `EFI/BOOT/BOOTX64.EFI`
+on each disk, so the disks can boot with fresh firmware variables. A Secure Boot
+deployment would require a verified signed boot chain on each member.
+[Hetzner Secure Boot guidance](https://docs.hetzner.com/robot/dedicated-server/operating-systems/uefi/#secure-boot-support)
+
+If UEFI rescue reports Secure Boot **enabled**, `plan` still works and
+`install` stops before erasure. If EFI variables are unreadable, the plan
+reports **unknown**. Legacy BIOS rescue cannot observe the UEFI setting.
+In either case, check the setting in firmware before booting a UEFI target.
+
+For a BIOS target, the installer checks the MBR bootstrap, the GPT BIOS boot
+partition and the GRUB configuration on each disk. In both modes it reads the
+boot entries back and checks that they select the installed mirror's pool GUID.
 
 ## Network and repository settings<a id="network-and-repository-settings"></a>
 
@@ -114,11 +153,16 @@ by checksum. Installation with those images is untested.
 [Current Proxmox ISOs](https://enterprise.proxmox.com/iso/) ·
 [Proxmox ISO archive](https://archive.proxmox.com/iso/)
 
+Run `python3 -m unittest discover -s tests` for the local firmware regression
+tests. They cover mode selection, Secure Boot reporting, missing UEFI firmware
+files and bootloader checks.
+
 After boot, these commands check the installed kernel, root mirror, synchronized
 boot partitions, routes, management listeners and signed update sources.
 
 ```sh
 pveversion
+if test -d /sys/firmware/efi; then echo UEFI; else echo BIOS; fi
 zpool status -P rpool
 proxmox-boot-tool status
 ip -br address
@@ -134,8 +178,10 @@ If installation stops, inspect the rescue serial log before rebooting. Running
 again. If the node boots but networking fails, use the KVM console to check
 `journalctl -b -u proxmox-first-boot-network-pre -u networking`, the MAC of
 `uplink0` and the routes on `vmbr0`. If another OS starts, select one of the
-chosen mirror disks in the firmware. To return to rescue, activate it again in
-Robot and reset. Rescue files and logs are temporary.
+chosen mirror disks in the firmware. If the disk does not appear in the boot
+menu, check the selected firmware mode and, for UEFI, the Secure Boot setting
+on the KVM console. To return to rescue, activate it again in Robot and
+reset. Rescue files and logs are temporary.
 
 The installer uses Proxmox's answer-file format, serial installer and
 pre-network first-boot service. The repository pins the amd64 ISO digests and
