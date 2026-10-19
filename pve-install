@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 from hetzner_network import network_config, resolvers
-from pve_boot import pin_root_pool
+from pve_boot import detect_rescue_firmware, pin_root_pool
 
 DEFAULT_ISO = "proxmox-ve_9.2-1.iso"
 # Stable amd64 media from enterprise.proxmox.com/iso and archive.proxmox.com/iso.
@@ -30,6 +30,9 @@ ISO_BY_SHA256 = {
     "4e88fe416df9b527624a175f24c9aa07c714d3332afb1ee3dbf3879573ef2c6c": "proxmox-ve_9.2-1.iso",
 }
 GIB = 1024**3
+FIRMWARE_NAMES = {"bios": "Legacy BIOS", "uefi": "UEFI"}
+OVMF_CODE = Path("/usr/share/OVMF/OVMF_CODE_4M.fd")
+OVMF_VARS = Path("/usr/share/OVMF/OVMF_VARS_4M.fd")
 
 
 def output(*args):
@@ -160,7 +163,7 @@ ordering = "before-network"
 """
 
 
-def install(args, disks, mac, files, key, uefi):
+def install(args, disks, mac, files, key, target_firmware):
     for tool in (
         "proxmox-auto-install-assistant",
         "xorriso",
@@ -171,6 +174,16 @@ def install(args, disks, mac, files, key, uefi):
     ):
         if not shutil.which(tool):
             raise ValueError(f"missing {tool}: run ./prepare-rescue.sh first")
+    if target_firmware == "uefi":
+        for image in (OVMF_CODE, OVMF_VARS):
+            if (
+                not image.is_file()
+                or not os.access(image, os.R_OK)
+                or not image.stat().st_size
+            ):
+                raise ValueError(
+                    f"UEFI target requires a readable OVMF image at {image}; run ./prepare-rescue.sh"
+                )
     with tempfile.TemporaryDirectory(dir="/root", prefix="pve-install-") as temp:
         work = Path(temp)
         iso = args.iso or work / DEFAULT_ISO
@@ -271,14 +284,13 @@ def install(args, disks, mac, files, key, uefi):
             "-append",
             "ramdisk_size=16777216 rw quiet console=ttyS0,115200 proxmox-start-auto-installer",
         ]
-        if uefi:
-            code = Path("/usr/share/OVMF/OVMF_CODE_4M.fd")
+        if target_firmware == "uefi":
             variables = work / "vars.fd"
-            shutil.copyfile(code.with_name("OVMF_VARS_4M.fd"), variables)
+            shutil.copyfile(OVMF_VARS, variables)
             qemu.extend(
                 [
                     "-drive",
-                    f"if=pflash,format=raw,readonly=on,file={code}",
+                    f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
                     "-drive",
                     f"if=pflash,format=raw,file={variables}",
                 ]
@@ -330,6 +342,12 @@ def install(args, disks, mac, files, key, uefi):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["plan", "install"])
+    p.add_argument(
+        "--target-firmware",
+        choices=["auto", "bios", "uefi"],
+        default="auto",
+        help="disk boot mode (default: auto, use the rescue boot mode)",
+    )
     p.add_argument("--disk", required=True, nargs=2, metavar=("DISK1", "DISK2"))
     p.add_argument("--fqdn", required=True)
     p.add_argument("--email", required=True)
@@ -377,25 +395,36 @@ def main():
         args.guest_subnet, args.guest_ipv6
     )
     files = target_files(args, address, interfaces, sysctl)
-    uefi = Path("/sys/firmware/efi").is_dir()
-    secure_boot = Path(
-        "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
-    )
-    if secure_boot.is_file() and secure_boot.read_bytes()[4:5] == bytes([1]):
-        p.error("this installation path requires Secure Boot to be disabled")
+    rescue, secure_boot = detect_rescue_firmware()
+    automatic = args.target_firmware == "auto"
+    target = rescue if automatic else args.target_firmware
+    selection = "automatic" if automatic else "explicit override"
+    next_boot = f"Select a mirror disk in {FIRMWARE_NAMES[target]} mode"
+    print(f"{args.fqdn} | {args.iso or DEFAULT_ISO} | ZFS RAID1 | {args.repository}")
+    print(f"Rescue boot mode       {FIRMWARE_NAMES[rescue]}")
+    print(f"Disk boot mode         {FIRMWARE_NAMES[target]} ({selection})")
+    print(f"Rescue Secure Boot     {secure_boot}")
     print(
-        f"{args.fqdn} | {args.iso or DEFAULT_ISO} | {'UEFI' if uefi else 'BIOS'} | ZFS RAID1 | {args.repository}"
+        f"Target Secure Boot     {'Must be disabled' if target == 'uefi' else 'Not applicable to BIOS'}"
     )
+    print(f"Next physical boot     {next_boot}")
     for path, node in disks:
         print(f"{path}: {node['model']} {node['serial']} ({node['size']} bytes)")
     print(interfaces)
+    if secure_boot == "enabled":
+        message = (
+            "Installation blocked: disable Secure Boot in firmware and restart rescue."
+        )
+        if args.action == "install":
+            p.error(message)
+        print(message)
     if args.action == "install":
         with open("/run/lock/pve-rescue-install.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            install(args, disks, mac, files, key, uefi)
-            pin_root_pool([path for path, _ in disks], uefi)
+            install(args, disks, mac, files, key, target)
+            pin_root_pool([path for path, _ in disks], target)
         print(
-            f"Installer finished. Reboot from the mirror, then connect with:\n"
+            f"Installer finished. {next_boot}, then connect with:\n"
             f"ssh -L 8006:127.0.0.1:8006 root@{address}\nOpen https://localhost:8006/"
         )
 

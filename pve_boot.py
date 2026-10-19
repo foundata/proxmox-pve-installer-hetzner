@@ -5,13 +5,26 @@
 
 import json
 import subprocess
+from pathlib import Path
+
+
+def detect_rescue_firmware(efi=Path("/sys/firmware/efi")):
+    if not efi.is_dir():
+        return "bios", "Not observable from legacy BIOS"
+    variable = efi / "efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+    try:
+        # efivarfs prefixes the one-byte value with four bytes of attributes.
+        value = variable.read_bytes()[4:]
+    except OSError:
+        return "uefi", "unknown"
+    return "uefi", {b"\x00": "disabled", b"\x01": "enabled"}.get(value, "unknown")
 
 
 def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def pin_root_pool(disks, uefi):
+def pin_root_pool(disks, target_firmware):
     members = []
     for disk in disks:
         subprocess.run(["blockdev", "--rereadpt", disk], check=True)
@@ -29,7 +42,11 @@ def pin_root_pool(disks, uefi):
     if members[0][1] != members[1][1]:
         raise ValueError("installed disks do not belong to the same root pool")
 
-    pattern = "::/loader/entries/proxmox-*.conf" if uefi else "::/grub/grub.cfg"
+    pattern = (
+        "::/loader/entries/proxmox-*.conf"
+        if target_firmware == "uefi"
+        else "::/grub/grub.cfg"
+    )
     for esp, guid in members:
         entries = output("mdir", "-b", "-i", esp, pattern).splitlines()
         if not entries:
