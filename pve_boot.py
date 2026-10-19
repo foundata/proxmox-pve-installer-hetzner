@@ -24,21 +24,54 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+def verify_bios_boot(disk, partition):
+    with disk.open("rb") as device:
+        mbr = device.read(512)
+    if mbr[510:] != b"\x55\xaa" or not any(mbr[:440]):
+        raise ValueError(f"missing BIOS bootstrap in the MBR of {disk}")
+    if partition["parttype"] != "21686148-6449-6e6f-744e-656564454649":
+        raise ValueError(f"expected a GPT BIOS boot partition on {disk}")
+    with Path(partition["name"]).open("rb") as device:
+        if not any(device.read(512)):
+            raise ValueError(f"empty BIOS boot image on {partition['name']}")
+
+
+def verify_uefi_fallback(esp):
+    # A host with fresh EFI variables boots the default amd64 executable.
+    path = "::/EFI/BOOT/BOOTX64.EFI"
+    image = subprocess.check_output(["mtype", "-i", esp, path])
+    pe = int.from_bytes(image[0x3C:0x40], "little")
+    optional_header = pe + 24
+    if not (
+        image.startswith(b"MZ")
+        and pe >= 0x40
+        and image[pe : pe + 6] == b"PE\x00\x00\x64\x86"  # PE signature and AMD64
+        and image[optional_header : optional_header + 2] == b"\x0b\x02"  # PE32+
+        and image[optional_header + 68 : optional_header + 70]
+        == b"\x0a\x00"  # EFI application
+    ):
+        raise ValueError(f"{esp} {path} is not an amd64 EFI application")
+
+
 def pin_root_pool(disks, target_firmware):
     members = []
     for disk in disks:
         subprocess.run(["blockdev", "--rereadpt", disk], check=True)
         subprocess.run(["udevadm", "settle", "--timeout=30"], check=True)
-        tree = json.loads(output("lsblk", "-Jpo", "NAME,PARTN", disk))
-        parts = {p["partn"]: p["name"] for p in tree["blockdevices"][0]["children"]}
-        guid = output("blkid", "-p", "-s", "UUID", "-o", "value", parts[3])
+        tree = json.loads(output("lsblk", "-Jpo", "NAME,PARTN,PARTTYPE", disk))
+        parts = {p["partn"]: p for p in tree["blockdevices"][0].get("children", [])}
+        if not {1, 2, 3}.issubset(parts):
+            raise ValueError(f"missing expected Proxmox partitions on {disk}")
+        if target_firmware == "bios":
+            verify_bios_boot(disk, parts[1])
+        zfs = parts[3]["name"]
+        guid = output("blkid", "-p", "-s", "UUID", "-o", "value", zfs)
         if (
             not guid.isdecimal()
-            or output("blkid", "-p", "-s", "TYPE", "-o", "value", parts[3])
-            != "zfs_member"
+            or output("blkid", "-p", "-s", "TYPE", "-o", "value", zfs) != "zfs_member"
         ):
             raise ValueError(f"expected a ZFS member on partition 3 of {disk}")
-        members.append((parts[2], guid))
+        members.append((parts[2]["name"], guid))
     if members[0][1] != members[1][1]:
         raise ValueError("installed disks do not belong to the same root pool")
 
@@ -48,6 +81,8 @@ def pin_root_pool(disks, target_firmware):
         else "::/grub/grub.cfg"
     )
     for esp, guid in members:
+        if target_firmware == "uefi":
+            verify_uefi_fallback(esp)
         entries = output("mdir", "-b", "-i", esp, pattern).splitlines()
         if not entries:
             raise ValueError(f"missing boot entries on {esp}")
@@ -65,4 +100,5 @@ def pin_root_pool(disks, target_firmware):
                 )
             if subprocess.check_output(cmd) != updated:
                 raise ValueError(f"failed to verify boot entry in {esp} {entry}")
-    print(f"Both boot partitions select ZFS pool {members[0][1]}.")
+    loader = "UEFI fallback loader" if target_firmware == "uefi" else "BIOS bootstrap"
+    print(f"Both disks contain the {loader} and select ZFS pool {members[0][1]}.")

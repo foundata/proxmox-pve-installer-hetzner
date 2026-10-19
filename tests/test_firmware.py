@@ -1,0 +1,240 @@
+# SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import io
+import json
+import os
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from pve_boot import (
+    detect_rescue_firmware,
+    pin_root_pool,
+    verify_bios_boot,
+    verify_uefi_fallback,
+)
+
+MAIN = runpy.run_path(str(Path(__file__).resolve().parents[1] / "pve-install"))["main"]
+
+
+class RescueFirmwareTest(unittest.TestCase):
+    def test_sysfs_states(self):
+        with tempfile.TemporaryDirectory() as directory:
+            efi = Path(directory) / "efi"
+            self.assertEqual(
+                detect_rescue_firmware(efi), ("bios", "Not observable from legacy BIOS")
+            )
+            variables = efi / "efivars"
+            variables.mkdir(parents=True)
+            self.assertEqual(detect_rescue_firmware(efi), ("uefi", "unknown"))
+            variable = variables / "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+            for value, expected in [
+                (b"\0", "disabled"),
+                (b"\1", "enabled"),
+                (b"", "unknown"),
+                (b"\2", "unknown"),
+                (b"\0\0", "unknown"),
+            ]:
+                with self.subTest(value=value):
+                    variable.write_bytes(b"\x07\0\0\0" + value)
+                    self.assertEqual(detect_rescue_firmware(efi), ("uefi", expected))
+            with patch.object(Path, "read_bytes", side_effect=PermissionError):
+                self.assertEqual(detect_rescue_firmware(efi), ("uefi", "unknown"))
+
+
+class FirmwareCliTest(unittest.TestCase):
+    """Exercise argument parsing, plan output and dispatch without accessing disks."""
+
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.install = Mock()
+        self.pin = Mock()
+        self.detect = Mock()
+        self.enterContext(
+            patch.dict(
+                MAIN.__globals__,
+                {
+                    "target_disks": lambda _: [
+                        ("/dev/a", {"model": "test", "serial": "A", "size": 1}),
+                        ("/dev/b", {"model": "test", "serial": "B", "size": 1}),
+                    ],
+                    "read_key": Mock(),
+                    "network_config": lambda *_: ("mac", "192.0.2.1", "interfaces", ""),
+                    "target_files": Mock(),
+                    "detect_rescue_firmware": self.detect,
+                    "install": self.install,
+                    "pin_root_pool": self.pin,
+                    "open": lambda *_: (directory / "lock").open("a"),
+                },
+            )
+        )
+        self.enterContext(patch("os.geteuid", return_value=0))
+        self.enterContext(patch("platform.machine", return_value="x86_64"))
+        self.enterContext(
+            patch(
+                "platform.freedesktop_os_release",
+                return_value={"VERSION_CODENAME": "trixie"},
+            )
+        )
+        self.enterContext(patch.object(Path, "is_char_device", return_value=True))
+        self.enterContext(patch.object(Path, "is_dir", return_value=True))
+        self.addCleanup(os.umask, os.umask(0o077))
+
+    def cli(self, action, *options):
+        argv = [
+            "pve-install",
+            action,
+            "--disk",
+            "/dev/a",
+            "/dev/b",
+            "--fqdn",
+            "pve.example.net",
+            "--email",
+            "ops@example.net",
+            "--ssh-key",
+            "key",
+            *options,
+        ]
+        with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as out:
+            MAIN()
+        return out.getvalue()
+
+    def test_rescue_and_target_matrix(self):
+        labels = {"bios": "Legacy BIOS", "uefi": "UEFI"}
+        for rescue, rescue_label in labels.items():
+            self.detect.return_value = (
+                rescue,
+                "disabled" if rescue == "uefi" else "Not observable from legacy BIOS",
+            )
+            for requested in (None, "auto", "bios", "uefi"):
+                with self.subTest(rescue=rescue, requested=requested):
+                    automatic = requested in (None, "auto")
+                    expected = rescue if automatic else requested
+                    reason = "automatic" if automatic else "explicit override"
+                    options = ["--target-firmware", requested] if requested else []
+                    plan = self.cli("plan", *options)
+                    self.assertIn(f"Rescue boot mode       {rescue_label}", plan)
+                    self.assertIn(
+                        f"Disk boot mode         {labels[expected]} ({reason})", plan
+                    )
+                    self.install.assert_not_called()
+                    result = self.cli("install", *options)
+                    self.assertTrue(result.startswith(plan))
+                    self.assertEqual(self.install.call_args.args[-1], expected)
+                    self.pin.assert_called_once_with(["/dev/a", "/dev/b"], expected)
+                    self.install.reset_mock()
+                    self.pin.reset_mock()
+
+    def test_secure_boot_enabled_blocks_install_even_with_bios_override(self):
+        self.detect.return_value = ("uefi", "enabled")
+        for target in ("bios", "uefi"):
+            with self.subTest(target=target):
+                plan = self.cli("plan", "--target-firmware", target)
+                self.assertIn("Installation blocked", plan)
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    self.cli("install", "--target-firmware", target)
+                self.install.assert_not_called()
+                self.pin.assert_not_called()
+
+    def test_unknown_state_is_reported(self):
+        self.detect.return_value = ("uefi", "unknown")
+        self.assertIn("Rescue Secure Boot     unknown", self.cli("plan"))
+
+
+class FirmwarePreflightTest(unittest.TestCase):
+    def test_uefi_requires_code_and_variable_template_before_iso_preparation(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        code, variables = directory / "code", directory / "vars"
+        self.enterContext(patch("shutil.which", return_value="/usr/bin/tool"))
+        self.enterContext(
+            patch.dict(MAIN.__globals__, {"OVMF_CODE": code, "OVMF_VARS": variables})
+        )
+        install = MAIN.__globals__["install"]
+        for missing in (code, variables):
+            with self.subTest(missing=missing):
+                with self.assertRaisesRegex(ValueError, str(missing)):
+                    install(None, [], None, {}, None, "uefi")
+                missing.write_bytes(b"firmware")
+
+
+class BiosBootTest(unittest.TestCase):
+    def test_missing_bootstrap_or_grub_image(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        disk, core = directory / "disk", directory / "bios"
+        partition = {"name": core, "parttype": "21686148-6449-6e6f-744e-656564454649"}
+        mbr = bytearray(512)
+        mbr[510:] = b"\x55\xaa"
+        disk.write_bytes(mbr)
+        with self.assertRaisesRegex(ValueError, "MBR"):
+            verify_bios_boot(disk, partition)
+        mbr[0] = 0xEB
+        disk.write_bytes(mbr)
+        core.write_bytes(bytes(512))
+        with self.assertRaisesRegex(ValueError, "empty BIOS"):
+            verify_bios_boot(disk, partition)
+        core.write_bytes(b"\x01" + bytes(511))
+        verify_bios_boot(disk, partition)
+        with self.assertRaisesRegex(ValueError, "GPT BIOS"):
+            verify_bios_boot(disk, {**partition, "parttype": "other"})
+
+
+class FallbackLoaderTest(unittest.TestCase):
+    @staticmethod
+    def amd64_loader():
+        image = bytearray(512)
+        image[:2] = b"MZ"
+        image[0x3C] = 128
+        image[128:134] = b"PE\0\0\x64\x86"
+        image[152:154] = b"\x0b\x02"
+        image[220] = 10
+        return image
+
+    def test_missing_loader_on_second_member_stops_verification(self):
+        def inventory(*args):
+            command, disk = args[0], args[-1]
+            if command == "lsblk":
+                children = [{"name": f"{disk}{n}", "partn": n} for n in (1, 2, 3)]
+                return json.dumps({"blockdevices": [{"children": children}]})
+            if command == "blkid":
+                return {"UUID": "123", "TYPE": "zfs_member"}[args[3]]
+            self.assertEqual(command, "mdir")
+            return "::/loader/entries/proxmox-test.conf"
+
+        def read_file(command):
+            if command[-1] == "::/EFI/BOOT/BOOTX64.EFI":
+                if command[2] == "/dev/a2":
+                    return self.amd64_loader()
+                raise subprocess.CalledProcessError(1, command)
+            return b"options root=ZFS=123/ROOT/pve-1"
+
+        self.enterContext(patch("pve_boot.output", side_effect=inventory))
+        self.enterContext(patch("pve_boot.subprocess.run"))
+        self.enterContext(
+            patch("pve_boot.subprocess.check_output", side_effect=read_file)
+        )
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            pin_root_pool([Path("/dev/a"), Path("/dev/b")], "uefi")
+        self.assertEqual(error.exception.cmd[2], "/dev/b2")
+
+    @patch("pve_boot.subprocess.check_output")
+    def test_amd64_efi_application(self, read):
+        image = self.amd64_loader()
+        read.return_value = bytes(image)
+        verify_uefi_fallback("esp2")
+        read.assert_called_once_with(["mtype", "-i", "esp2", "::/EFI/BOOT/BOOTX64.EFI"])
+        for offset in (0, 0x3C, 128, 132, 152, 220):
+            with self.subTest(offset=offset):
+                corrupted = image.copy()
+                corrupted[offset] = 0
+                read.return_value = bytes(corrupted)
+                with self.assertRaisesRegex(ValueError, "esp2"):
+                    verify_uefi_fallback("esp2")
+        read.side_effect = subprocess.CalledProcessError(1, "mtype")
+        with self.assertRaises(subprocess.CalledProcessError):
+            verify_uefi_fallback("esp2")
