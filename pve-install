@@ -22,12 +22,13 @@ from pathlib import Path
 from hetzner_network import network_config, resolvers
 from pve_boot import detect_rescue_firmware, pin_root_pool
 
-DEFAULT_ISO = "proxmox-ve_9.2-1.iso"
+DEFAULT_ISO = "proxmox-ve_9.3-1.iso"
 # Stable amd64 media from enterprise.proxmox.com/iso and archive.proxmox.com/iso.
 ISO_BY_SHA256 = {
     "228f948ae696f2448460443f4b619157cab78ee69802acc0d06761ebd4f51c3e": "proxmox-ve_9.0-1.iso",
     "6d8f5afc78c0c66812d7272cde7c8b98be7eb54401ceb045400db05eb5ae6d22": "proxmox-ve_9.1-1.iso",
     "4e88fe416df9b527624a175f24c9aa07c714d3332afb1ee3dbf3879573ef2c6c": "proxmox-ve_9.2-1.iso",
+    "cc4fc97b9ac3a5712ad5b665195753571923a18e11f5c2ebb113fdc29a50bd36": "proxmox-ve_9.3-1.iso",
 }
 GIB = 1024**3
 FIRMWARE_NAMES = {"bios": "Legacy BIOS", "uefi": "UEFI"}
