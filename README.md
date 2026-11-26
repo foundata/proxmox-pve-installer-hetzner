@@ -177,6 +177,13 @@ enabling a default drop policy.
 
 ## Verification and recovery<a id="verification-and-recovery"></a>
 
+The standalone installer at `v0.1.0` installed the Proxmox VE 8.2-1 ISO from
+Debian 12 rescue VMs. Separate BIOS and UEFI installations both cold-booted from
+their ZFS mirrors, accepted SSH with the supplied key, and served the web
+interface. Both disks were online in each mirror. The UEFI boot used a fresh
+firmware variable store.
+[Standalone installer](https://github.com/foundata/proxmox-pve-installer-hetzner/tree/v0.1.0)
+
 The packaged installer also recognizes the stable amd64 ISOs for 9.0-1, 9.1-1
 and 9.2-1 by checksum. Installation with those images is untested.
 [Current Proxmox ISOs](https://enterprise.proxmox.com/iso/) ·
@@ -196,9 +203,9 @@ corresponding EFI partition UUID. Both disks remained attached for the physical
 tests. Hetzner Linux rescue booted through UEFI IPv4 PXE with Secure Boot off.
 An unattended reboot with network boot first returned to the SATA installation.
 
-Run `python3 -m unittest discover -s tests` for the local firmware regression
-tests. They cover mode selection, Secure Boot reporting, missing UEFI firmware
-files and bootloader checks.
+Run `uv run --locked pytest tests/test_firmware.py` for the local firmware
+regression tests. They cover mode selection, Secure Boot reporting, missing UEFI
+firmware files and bootloader checks.
 
 After boot, these commands check the installed kernel, root mirror, synchronized
 boot partitions, routes, management listeners and signed update sources.
