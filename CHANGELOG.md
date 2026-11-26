@@ -12,9 +12,13 @@ and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## Unreleased
+## [Unreleased]
 
-### Added
+- No changes yet.
 
-- Accept earlier stable Proxmox VE 9 amd64 images with `--iso` using their
-  published SHA-256 checksums.
+## [1.0.0]
+
+- All functionality and files.
+
+[Unreleased]: https://github.com/foundata/proxmox-pve-installer-hetzner/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/foundata/proxmox-pve-installer-hetzner/tree/v1.0.0

@@ -115,8 +115,9 @@ hardware). Some Hetzner models support UEFI only.
 it prevents Robot rescue from starting. This installer supports the standard
 Proxmox ZFS boot chain with Secure Boot off. The UEFI installation uses
 temporary EFI variables and checks the fallback loader at `EFI/BOOT/BOOTX64.EFI`
-on each disk, so the disks can boot with fresh firmware variables. A Secure Boot
-deployment would require a verified signed boot chain on each member.
+on each disk. Physical firmware decides whether to list these disks
+automatically. A Secure Boot deployment would require a verified signed boot
+chain on each member.
 [Hetzner Secure Boot guidance](https://docs.hetzner.com/robot/dedicated-server/operating-systems/uefi/#secure-boot-support)
 
 If UEFI rescue reports Secure Boot **enabled**, `plan` still works and
@@ -153,6 +154,20 @@ by checksum. Installation with those images is untested.
 [Current Proxmox ISOs](https://enterprise.proxmox.com/iso/) ·
 [Proxmox ISO archive](https://archive.proxmox.com/iso/)
 
+With the default Proxmox VE 9.3-1 ISO, both cross-mode installations passed in
+QEMU/KVM. A BIOS-booted rescue guest installed a UEFI mirror, and a UEFI-booted
+rescue guest installed a BIOS mirror. Each of the four disks then cold-booted
+alone, imported the expected ZFS pool in degraded mode, accepted SSH and
+served the web interface. Each UEFI boot used a fresh EFI variable store.
+On a Hetzner Fujitsu D3401-H2, both Micron SATA disks booted the BIOS
+installation when selected separately, with a second `rpool` present on
+the NVMe drives. Legacy PXE rescue also installed a fresh UEFI mirror on
+the SATA disks. The board required explicit firmware boot entries for that
+mirror. Selecting each entry booted Proxmox, and systemd-boot reported the
+corresponding EFI partition UUID. Both disks remained attached for the physical
+tests. Hetzner Linux rescue booted through UEFI IPv4 PXE with Secure Boot off.
+An unattended reboot with network boot first returned to the SATA installation.
+
 Run `python3 -m unittest discover -s tests` for the local firmware regression
 tests. They cover mode selection, Secure Boot reporting, missing UEFI firmware
 files and bootloader checks.
@@ -182,6 +197,42 @@ chosen mirror disks in the firmware. If the disk does not appear in the boot
 menu, check the selected firmware mode and, for UEFI, the Secure Boot setting
 on the KVM console. To return to rescue, activate it again in Robot and
 reset. Rescue files and logs are temporary.
+
+On a server with two pools named `rpool`, an initramfs error saying
+`more than one matching pool` can come from an older disk's bootloader.
+At the prompt, `uname -r` and `cat /proc/cmdline` show which kernel and root
+argument actually started. Compare them with the new install's kernel and
+numeric pool GUID. In the one-time boot menu, select each target disk by model
+and port. Once both boot, put the two target disks first in the firmware's
+local disk order and keep Hetzner network boot first overall. On the Fujitsu
+D3401-H2 the local order is under **Boot → Hard Disk Drive BBS Priorities**.
+
+If a UEFI-only boot menu lists network boot but neither installed disk,
+boot **Linux rescue itself in UEFI mode**. On the tested D3401-H2, native
+UEFI network boot used **Advanced → Network Stack Configuration → IPv4 PXE
+Support** with the network stack enabled and **Launch CSM** disabled. Keep
+Secure Boot disabled. Check `/sys/firmware/efi` exists in rescue
+and identify each mirror disk by its serial number. On this installer's GPT
+layout, partition 2 on each disk is the EFI System Partition. Inspect existing
+firmware entries with `efibootmgr -v` and register each missing disk, using
+its actual whole-disk path in place of the examples.
+
+```sh
+efibootmgr --create-only --disk /dev/disk/by-id/ata-FIRST_DISK_SERIAL \
+    --part 2 --label 'Proxmox mirror A' --loader '\EFI\BOOT\BOOTX64.EFI'
+efibootmgr --create-only --disk /dev/disk/by-id/ata-SECOND_DISK_SERIAL \
+    --part 2 --label 'Proxmox mirror B' --loader '\EFI\BOOT\BOOTX64.EFI'
+efibootmgr -v
+```
+
+Match each entry's GPT partition UUID against `lsblk -o NAME,SERIAL,PARTUUID`.
+Use `efibootmgr --bootorder` with **this server's** entry numbers, ordered
+with IPv4 PXE first, then both mirror entries. Preserve any other entries you
+still want available. Use `efibootmgr --bootnext` with one entry number to
+test a particular disk for one boot. After reboot, check `efibootmgr -v` again.
+On the tested Fujitsu, the firmware grouped the network entries together.
+`bootctl status` identifies the EFI partition that loaded systemd-boot.
+[Debian efibootmgr manual](https://manpages.debian.org/efibootmgr.8)
 
 The installer uses Proxmox's answer-file format, serial installer and
 pre-network first-boot service. The repository pins the amd64 ISO digests and
