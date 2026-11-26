@@ -326,10 +326,24 @@ an
 
 ### Trademarks<a id="trademarks"></a>
 
+Third-party trademarks used in this repository:
+
+- Debian® is a trademark of Software in the Public Interest, Inc., registered in
+  Germany and the United States.
+- Hetzner® is a trademark of Hetzner Online GmbH, registered in the European
+  Union.
+- Linux® is a trademark of Linus Torvalds, registered in Germany, the European
+  Union and the United States.
+- Proxmox® is a trademark of Proxmox Server Solutions GmbH, registered in
+  Germany and the United States.
+
+Their use here is purely descriptive and does not imply any affiliation with or
+endorsement by the trademark holders.
+
 Own and licensed trademarks used in this repository:
 
 - foundata® is a trademark of [IPAM GmbH](https://ipam-services.com/),
-  registered in Germany, the European Union, licensed to
+  registered in Germany and the European Union, licensed to
   [foundata GmbH](https://foundata.com/).
 
 
