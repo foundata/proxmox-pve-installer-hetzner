@@ -106,19 +106,23 @@ network.
 
 5. Once the installer confirms success on both boot partitions, reboot with
    `systemctl reboot` and select either mirror disk in the mode printed by the
-   installer. Use your SSH key to forward the web interface to your workstation.
-   Rescue and the installed system have different SSH host keys. The Hetzner
-   KVM console can display the installed fingerprint with
+   installer. Rescue and the installed system have different SSH host keys.
+   The Hetzner KVM console can display the installed fingerprint with
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` if SSH reports a change.
 
+   On your workstation, open an SSH tunnel to the installed server using your
+   SSH key. Replace `SERVER_IP` with the server's IP address.
+
    ```sh
-   ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@"$server"
+   ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
    ```
 
-   Open **<https://localhost:8006/**> and sign in as `root@pam` with the new
-   password. The PVE web and SPICE proxies listen on loopback. Root SSH uses
-   public-key authentication. The standalone configuration masks rpcbind. To
-   use storage that requires it, unmask `rpcbind.service` and `rpcbind.socket`.
+   Leave the tunnel open. In your workstation's browser, open
+   <https://localhost:8006/> and sign in as `root@pam` with the password you
+   set during installation. The PVE web and SPICE proxies listen on loopback.
+   Root SSH uses public-key authentication. The standalone configuration masks
+   rpcbind. To use storage that requires it, unmask `rpcbind.service` and
+   `rpcbind.socket`.
 
 ## Disk firmware and Secure Boot<a id="disk-firmware-and-secure-boot"></a>
 
