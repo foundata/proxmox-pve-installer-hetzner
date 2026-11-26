@@ -1,16 +1,19 @@
-# Proxmox VE on a Hetzner dedicated root server
+# Install Proxmox VE on a Hetzner dedicated server
 
 <!--
 SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-Install a standalone Proxmox VE node with a two-disk ZFS boot mirror from the
-Hetzner Linux rescue system. The installer runs the pinned official ISO under
-KVM and passes through the two disks you select. Both boot partitions select the
-new pool by GUID so another drive can hold a pool with the same name. On the
-first physical boot, Proxmox configures the public uplink, guest networking,
-package sources and management access before starting the network.
+The
+[`pve-install-hetzner`](https://foundata.com/en/projects/proxmox-pve-installer-hetzner/)
+CLI from foundata installs a standalone Proxmox VE node with a two-disk ZFS boot
+mirror from the Hetzner Linux rescue system. The installer runs the pinned
+official ISO under KVM and passes through the two disks you select. Both boot
+partitions select the new pool by GUID so another drive can hold a pool with the
+same name. On the first physical boot, Proxmox configures the public uplink,
+guest networking, package sources and management access before starting the
+network.
 
 ## Table of contents<a id="table-of-contents"></a>
 
@@ -30,14 +33,20 @@ package sources and management access before starting the network.
    disabled so Robot rescue remains available. Allow about 6 GiB of rescue
    workspace for ISO preparation and 8 GiB of available RAM after preparation.
 
-2. In the project checkout in rescue, install the CLI using Python 3.12 or
-   later. Run the following commands in the same Bash shell.
+2. Connect with `ssh -t root@SERVER_IP`. In rescue, install the CLI with
+   Debian's pipx. For an unpublished build, install a local wheel as described
+   in the [development guide](./DEVELOPMENT.md).
 
    ```sh
-   python3 -m venv /root/pve-tools
-   . /root/pve-tools/bin/activate
-   python -m pip install .
+   apt-get update && apt-get install -y pipx
+   PIPX_BIN_DIR=/usr/local/bin pipx install 'pve-install-hetzner'
+   pve-install-hetzner --version
    ```
+
+   If rescue already has uv, the equivalent installation is
+   `UV_TOOL_BIN_DIR=/usr/local/bin uv tool install 'pve-install-hetzner'`.
+   The Python package requires Python 3.12 or later. The Debian 13 rescue
+   image we tested included Python 3.13 and offered pipx through APT.
 
 3. In rescue, identify both disks by model, serial and capacity. Check the
    boot order if the machine contains another operating system. The capacity
@@ -87,6 +96,9 @@ package sources and management access before starting the network.
    pve-install-hetzner install --answer-file pve01.toml
    ```
 
+   `plan` previews the disks and network before installing any Proxmox tools.
+   `prepare` installs those tools in the temporary rescue environment.
+
    Run the installation in a persistent terminal such as `tmux` if the SSH
    connection is unreliable. Enter a fresh root password for the web login. The
    final prompt identifies both devices that will be **erased**. The serial log
@@ -100,7 +112,7 @@ package sources and management access before starting the network.
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` if SSH reports a change.
 
    ```sh
-   ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
+   ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@"$server"
    ```
 
    Open **<https://localhost:8006/**> and sign in as `root@pam` with the new
@@ -184,9 +196,9 @@ corresponding EFI partition UUID. Both disks remained attached for the physical
 tests. Hetzner Linux rescue booted through UEFI IPv4 PXE with Secure Boot off.
 An unattended reboot with network boot first returned to the SATA installation.
 
-Run `uv run --locked pytest tests/test_firmware.py` for the local firmware
-regression tests. They cover mode selection, Secure Boot reporting, missing UEFI
-firmware files and bootloader checks.
+Run `python3 -m unittest discover -s tests` for the local firmware regression
+tests. They cover mode selection, Secure Boot reporting, missing UEFI firmware
+files and bootloader checks.
 
 After boot, these commands check the installed kernel, root mirror, synchronized
 boot partitions, routes, management listeners and signed update sources.
