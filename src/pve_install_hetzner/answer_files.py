@@ -13,6 +13,7 @@ FIELDS = {
     "host.email": "email",
     "host.timezone": "timezone",
     "access.ssh-public-key-file": "ssh_key",
+    "access.ssh-public-key": "ssh_public_key",
     "storage.disks": "disk",
     "installation.target-firmware": "target_firmware",
     "installation.repository": "repository",
@@ -66,3 +67,7 @@ def load_answers(args: argparse.Namespace) -> None:
             if name not in FIELDS:
                 raise ValueError(f"{path}: unknown answer {name!r}")
             setattr(args, FIELDS[name], _value(name, value, directory))
+    if args.ssh_key and args.ssh_public_key:
+        raise ValueError(
+            "choose only one of access.ssh-public-key and access.ssh-public-key-file"
+        )

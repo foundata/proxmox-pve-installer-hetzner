@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 from importlib import resources
+from importlib.metadata import version
 from pathlib import Path
 
 from .answer_files import load_answers
@@ -75,10 +76,15 @@ def target_disks(args):
     return disks
 
 
-def read_key(path):
-    contents = path.read_text().strip()
+def read_public_key(args: argparse.Namespace) -> str:
+    contents: str = (
+        args.ssh_key.read_text(encoding="utf-8")
+        if args.ssh_key
+        else args.ssh_public_key
+    )
+    contents = contents.strip()
     fields = contents.split(maxsplit=2)
-    if len(fields) < 2 or "\n" in contents:
+    if len(fields) < 2 or len(contents.splitlines()) != 1:
         raise ValueError("supply one OpenSSH public key")
     key = " ".join(fields[:2])
     if not fields[0].startswith(("ssh-", "ecdsa-", "sk-")):
@@ -179,9 +185,7 @@ def install(args, disks, mac, files, key, target_firmware):
         "mdir",
     ):
         if not shutil.which(tool):
-            raise ValueError(
-                f"missing {tool}: run bash src/pve_install_hetzner/prepare-rescue.sh first"
-            )
+            raise ValueError(f"missing {tool}: run pve-install-hetzner prepare first")
     if target_firmware == "uefi":
         for image in (OVMF_CODE, OVMF_VARS):
             if (
@@ -190,7 +194,7 @@ def install(args, disks, mac, files, key, target_firmware):
                 or not image.stat().st_size
             ):
                 raise ValueError(
-                    f"UEFI target requires a readable OVMF image at {image}; run bash src/pve_install_hetzner/prepare-rescue.sh"
+                    f"UEFI target requires a readable OVMF image at {image}; run pve-install-hetzner prepare"
                 )
     with tempfile.TemporaryDirectory(dir="/root", prefix="pve-install-") as temp:
         work = Path(temp)
@@ -347,16 +351,37 @@ def install(args, disks, mac, files, key, target_firmware):
                 )
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["plan", "install"])
+def argument_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="pve-install-hetzner", description=__doc__)
     p.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {version('pve-install-hetzner')}",
+    )
+    commands = p.add_subparsers(dest="action", required=True)
+    commands.add_parser("prepare", help="install the native tools in rescue")
+    options = argparse.ArgumentParser(add_help=False)
+    options.add_argument(
         "--answer-file",
         type=Path,
-        required=True,
         metavar="PATH",
+        required=True,
         help="read a pve-install-hetzner TOML answer file",
     )
+    commands.add_parser(
+        "plan", parents=[options], allow_abbrev=False, help="preview the installation"
+    )
+    commands.add_parser(
+        "install",
+        parents=[options],
+        allow_abbrev=False,
+        help="install on the selected disks",
+    )
+    return p
+
+
+def main() -> None:
+    p = argument_parser()
     args = p.parse_args()
     if (
         os.geteuid()
@@ -366,6 +391,12 @@ def main():
         or not Path("/dev/kvm").is_char_device()
     ):
         p.error("requires root in amd64 Hetzner Debian 13 rescue with KVM enabled")
+    if args.action == "prepare":
+        script = resources.files("pve_install_hetzner").joinpath("prepare-rescue.sh")
+        with resources.as_file(script) as path:
+            subprocess.run(["/bin/bash", path], check=True, timeout=1800)
+        return
+
     load_answers(args)
     missing = [
         field
@@ -373,7 +404,10 @@ def main():
             ("host.fqdn", args.fqdn),
             ("host.email", args.email),
             ("storage.disks", args.disk),
-            ("access.ssh-public-key-file", args.ssh_key),
+            (
+                "access.ssh-public-key-file or access.ssh-public-key",
+                args.ssh_key or args.ssh_public_key,
+            ),
         )
         if not value
     ]
@@ -403,7 +437,7 @@ def main():
         p.error("use an installed IANA timezone")
     os.umask(0o077)
     disks = target_disks(args.disk)
-    key = read_key(args.ssh_key)
+    key = read_public_key(args)
     mac, address, interfaces, sysctl = network_config(
         args.guest_subnet, args.guest_ipv6
     )

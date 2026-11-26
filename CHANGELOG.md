@@ -20,6 +20,11 @@ and the project adheres to
   `pve-install-hetzner`. Install it with pipx or uv and supply a TOML answer
   file to `plan` or `install`.
 
+### Added
+
+- Run `prepare` to install native rescue tools. Set `access.ssh-public-key`
+  to use an inline public key.
+
 ## [1.0.0]
 
 - All functionality and files.

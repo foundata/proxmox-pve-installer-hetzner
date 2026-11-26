@@ -74,13 +74,16 @@ package sources and management access before starting the network.
    target-firmware = "auto"
    ```
 
+   To paste the OpenSSH public key directly into the file, replace
+   `ssh-public-key-file` with `ssh-public-key` and its full public key line.
+
    Run `plan` to inspect disk identities, firmware, uplink and guest routing.
    Set `target-firmware` to `bios` or `uefi` if the disks must boot in a
    different mode from rescue.
 
    ```sh
    pve-install-hetzner plan --answer-file pve01.toml
-   bash src/pve_install_hetzner/prepare-rescue.sh
+   pve-install-hetzner prepare
    pve-install-hetzner install --answer-file pve01.toml
    ```
 

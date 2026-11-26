@@ -63,7 +63,7 @@ class FirmwareCliTest(unittest.TestCase):
                         ("/dev/a", {"model": "test", "serial": "A", "size": 1}),
                         ("/dev/b", {"model": "test", "serial": "B", "size": 1}),
                     ],
-                    "read_key": Mock(),
+                    "read_public_key": Mock(),
                     "network_config": lambda *_: ("mac", "192.0.2.1", "interfaces", ""),
                     "target_files": Mock(),
                     "detect_rescue_firmware": self.detect,
@@ -90,7 +90,7 @@ class FirmwareCliTest(unittest.TestCase):
             'host.fqdn = "pve.example.net"',
             'host.email = "ops@example.net"',
             'storage.disks = ["/dev/a", "/dev/b"]',
-            'access.ssh-public-key-file = "key"',
+            'access.ssh-public-key = "key"',
             *answers,
         ]
         argv = ["pve-install-hetzner", action, "--answer-file", str(self.answer_path)]
