@@ -4,7 +4,6 @@
 import io
 import json
 import os
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -13,14 +12,13 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from pve_boot import (
+from pve_install_hetzner.cli import main
+from pve_install_hetzner.pve_boot import (
     detect_rescue_firmware,
     pin_root_pool,
     verify_bios_boot,
     verify_uefi_fallback,
 )
-
-MAIN = runpy.run_path(str(Path(__file__).resolve().parents[1] / "pve-install"))["main"]
 
 
 class RescueFirmwareTest(unittest.TestCase):
@@ -53,12 +51,13 @@ class FirmwareCliTest(unittest.TestCase):
 
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.answer_path = directory / "answers.toml"
         self.install = Mock()
         self.pin = Mock()
         self.detect = Mock()
         self.enterContext(
             patch.dict(
-                MAIN.__globals__,
+                main.__globals__,
                 {
                     "target_disks": lambda _: [
                         ("/dev/a", {"model": "test", "serial": "A", "size": 1}),
@@ -86,23 +85,18 @@ class FirmwareCliTest(unittest.TestCase):
         self.enterContext(patch.object(Path, "is_dir", return_value=True))
         self.addCleanup(os.umask, os.umask(0o077))
 
-    def cli(self, action, *options):
-        argv = [
-            "pve-install",
-            action,
-            "--disk",
-            "/dev/a",
-            "/dev/b",
-            "--fqdn",
-            "pve.example.net",
-            "--email",
-            "ops@example.net",
-            "--ssh-key",
-            "key",
-            *options,
+    def cli(self, action: str, *answers: str) -> str:
+        lines = [
+            'host.fqdn = "pve.example.net"',
+            'host.email = "ops@example.net"',
+            'storage.disks = ["/dev/a", "/dev/b"]',
+            'access.ssh-public-key-file = "key"',
+            *answers,
         ]
+        argv = ["pve-install-hetzner", action, "--answer-file", str(self.answer_path)]
+        self.answer_path.write_text("\n".join(lines), encoding="utf-8")
         with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as out:
-            MAIN()
+            main()
         return out.getvalue()
 
     def test_rescue_and_target_matrix(self):
@@ -117,7 +111,11 @@ class FirmwareCliTest(unittest.TestCase):
                     automatic = requested in (None, "auto")
                     expected = rescue if automatic else requested
                     reason = "automatic" if automatic else "explicit override"
-                    options = ["--target-firmware", requested] if requested else []
+                    options = (
+                        [f'installation.target-firmware = "{requested}"']
+                        if requested
+                        else []
+                    )
                     plan = self.cli("plan", *options)
                     self.assertIn(f"Rescue boot mode       {rescue_label}", plan)
                     self.assertIn(
@@ -135,10 +133,10 @@ class FirmwareCliTest(unittest.TestCase):
         self.detect.return_value = ("uefi", "enabled")
         for target in ("bios", "uefi"):
             with self.subTest(target=target):
-                plan = self.cli("plan", "--target-firmware", target)
+                plan = self.cli("plan", f'installation.target-firmware = "{target}"')
                 self.assertIn("Installation blocked", plan)
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                    self.cli("install", "--target-firmware", target)
+                    self.cli("install", f'installation.target-firmware = "{target}"')
                 self.install.assert_not_called()
                 self.pin.assert_not_called()
 
@@ -153,9 +151,9 @@ class FirmwarePreflightTest(unittest.TestCase):
         code, variables = directory / "code", directory / "vars"
         self.enterContext(patch("shutil.which", return_value="/usr/bin/tool"))
         self.enterContext(
-            patch.dict(MAIN.__globals__, {"OVMF_CODE": code, "OVMF_VARS": variables})
+            patch.dict(main.__globals__, {"OVMF_CODE": code, "OVMF_VARS": variables})
         )
-        install = MAIN.__globals__["install"]
+        install = main.__globals__["install"]
         for missing in (code, variables):
             with self.subTest(missing=missing):
                 with self.assertRaisesRegex(ValueError, str(missing)):
@@ -213,16 +211,21 @@ class FallbackLoaderTest(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, command)
             return b"options root=ZFS=123/ROOT/pve-1"
 
-        self.enterContext(patch("pve_boot.output", side_effect=inventory))
-        self.enterContext(patch("pve_boot.subprocess.run"))
         self.enterContext(
-            patch("pve_boot.subprocess.check_output", side_effect=read_file)
+            patch("pve_install_hetzner.pve_boot.output", side_effect=inventory)
+        )
+        self.enterContext(patch("pve_install_hetzner.pve_boot.subprocess.run"))
+        self.enterContext(
+            patch(
+                "pve_install_hetzner.pve_boot.subprocess.check_output",
+                side_effect=read_file,
+            )
         )
         with self.assertRaises(subprocess.CalledProcessError) as error:
             pin_root_pool([Path("/dev/a"), Path("/dev/b")], "uefi")
         self.assertEqual(error.exception.cmd[2], "/dev/b2")
 
-    @patch("pve_boot.subprocess.check_output")
+    @patch("pve_install_hetzner.pve_boot.subprocess.check_output")
     def test_amd64_efi_application(self, read):
         image = self.amd64_loader()
         read.return_value = bytes(image)

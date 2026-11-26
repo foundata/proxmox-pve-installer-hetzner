@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -17,10 +16,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+from importlib import resources
 from pathlib import Path
 
-from hetzner_network import network_config, resolvers
-from pve_boot import detect_rescue_firmware, pin_root_pool
+from .answer_files import load_answers
+from .hetzner_network import network_config, resolvers
+from .pve_boot import detect_rescue_firmware, pin_root_pool
 
 DEFAULT_ISO = "proxmox-ve_9.3-1.iso"
 # Stable amd64 media from enterprise.proxmox.com/iso and archive.proxmox.com/iso.
@@ -116,7 +117,11 @@ def target_files(args, address, interfaces, sysctl):
 
 
 def first_boot(files):
-    template = Path(__file__).with_name("first_boot.py").read_text()
+    template = (
+        resources.files("pve_install_hetzner")
+        .joinpath("first_boot.py")
+        .read_text(encoding="utf-8")
+    )
     return "#!/usr/bin/python3\n" + template + f"\nconfigure({files!r})\n"
 
 
@@ -174,7 +179,9 @@ def install(args, disks, mac, files, key, target_firmware):
         "mdir",
     ):
         if not shutil.which(tool):
-            raise ValueError(f"missing {tool}: run ./prepare-rescue.sh first")
+            raise ValueError(
+                f"missing {tool}: run bash src/pve_install_hetzner/prepare-rescue.sh first"
+            )
     if target_firmware == "uefi":
         for image in (OVMF_CODE, OVMF_VARS):
             if (
@@ -183,7 +190,7 @@ def install(args, disks, mac, files, key, target_firmware):
                 or not image.stat().st_size
             ):
                 raise ValueError(
-                    f"UEFI target requires a readable OVMF image at {image}; run ./prepare-rescue.sh"
+                    f"UEFI target requires a readable OVMF image at {image}; run bash src/pve_install_hetzner/prepare-rescue.sh"
                 )
     with tempfile.TemporaryDirectory(dir="/root", prefix="pve-install-") as temp:
         work = Path(temp)
@@ -344,29 +351,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["plan", "install"])
     p.add_argument(
-        "--target-firmware",
-        choices=["auto", "bios", "uefi"],
-        default="auto",
-        help="disk boot mode (default: auto, use the rescue boot mode)",
-    )
-    p.add_argument("--disk", required=True, nargs=2, metavar=("DISK1", "DISK2"))
-    p.add_argument("--fqdn", required=True)
-    p.add_argument("--email", required=True)
-    p.add_argument("--ssh-key", required=True, type=Path, metavar="PUBLIC_KEY_FILE")
-    p.add_argument("--timezone", default="UTC")
-    p.add_argument("--guest-subnet", default="192.168.20.0/24")
-    p.add_argument(
-        "--guest-ipv6", help="guest prefix inside Hetzner's routed IPv6 allocation"
-    )
-    p.add_argument(
-        "--repository",
-        choices=["enterprise", "no-subscription"],
-        default="no-subscription",
-    )
-    p.add_argument(
-        "--iso",
+        "--answer-file",
         type=Path,
-        help=f"local Proxmox VE ISO (default: download {DEFAULT_ISO})",
+        required=True,
+        metavar="PATH",
+        help="read a pve-install-hetzner TOML answer file",
     )
     args = p.parse_args()
     if (
@@ -377,6 +366,29 @@ def main():
         or not Path("/dev/kvm").is_char_device()
     ):
         p.error("requires root in amd64 Hetzner Debian 13 rescue with KVM enabled")
+    load_answers(args)
+    missing = [
+        field
+        for field, value in (
+            ("host.fqdn", args.fqdn),
+            ("host.email", args.email),
+            ("storage.disks", args.disk),
+            ("access.ssh-public-key-file", args.ssh_key),
+        )
+        if not value
+    ]
+    if missing:
+        p.error("missing required answers: " + ", ".join(missing))
+    if len(args.disk) != 2:
+        p.error("storage.disks requires exactly two disks for the mirror")
+    args.timezone = args.timezone or "UTC"
+    args.target_firmware = args.target_firmware or "auto"
+    args.guest_subnet = args.guest_subnet or "192.168.20.0/24"
+    args.repository = args.repository or "no-subscription"
+    if args.repository not in ("no-subscription", "enterprise"):
+        p.error("installation.repository must be no-subscription or enterprise")
+    if args.target_firmware not in ("auto", "bios", "uefi"):
+        p.error("installation.target-firmware must be auto, bios or uefi")
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     if not re.fullmatch(rf"{label}(?:\.{label})+", args.fqdn) or len(args.fqdn) > 253:
         p.error("use a lowercase, fully qualified DNS hostname")
@@ -434,7 +446,7 @@ def interrupted(signum, _frame):
     raise SystemExit(f"Interrupted by {signal.Signals(signum).name}")
 
 
-if __name__ == "__main__":
+def entry_point() -> None:
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
     try:

@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[project]
+name = "pve-install-hetzner"
+version = "2.0.0"
+description = "Install Proxmox VE on a Hetzner dedicated server from the Linux rescue system"
+readme = "README.md"
+authors = [{ name = "foundata GmbH" }]
+license = "GPL-3.0-or-later"
+license-files = ["LICENSES/*.txt"]
+requires-python = ">=3.12"
+dependencies = []
+keywords = ["proxmox", "pve", "hetzner", "dedicated-server", "rescue", "zfs"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Installation/Setup",
+]
+
+[project.urls]
+Homepage = "https://foundata.com/en/projects/proxmox-pve-installer-hetzner/"
+Documentation = "https://foundata.com/en/projects/proxmox-pve-installer-hetzner/#doc"
+Repository = "https://foundata.com/en/projects/proxmox-pve-installer-hetzner/#source"
+Issues = "https://foundata.com/en/projects/proxmox-pve-installer-hetzner/#issues"
+Changelog = "https://foundata.com/en/projects/proxmox-pve-installer-hetzner/#changelog"
+
+[project.scripts]
+pve-install-hetzner = "pve_install_hetzner.cli:entry_point"
+
+[build-system]
+requires = ["uv_build>=0.11.0,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+source-exclude = ["**/__pycache__", "**/*.pyc"]
+wheel-exclude = ["**/__pycache__", "**/*.pyc"]

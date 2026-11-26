@@ -30,16 +30,13 @@ package sources and management access before starting the network.
    disabled so Robot rescue remains available. Allow about 6 GiB of rescue
    workspace for ISO preparation and 8 GiB of available RAM after preparation.
 
-2. Copy the installer and your SSH **public** key from your workstation. Set
-   `server` to the server address.
+2. In the project checkout in rescue, install the CLI using Python 3.12 or
+   later. Run the following commands in the same Bash shell.
 
    ```sh
-   server=192.0.2.10
-   ssh root@"$server" 'mkdir -p -m 700 /root/pve-install'
-   scp pve-install prepare-rescue.sh hetzner_network.py pve_boot.py first_boot.py \
-       root@"$server":/root/pve-install/
-   scp ~/.ssh/id_ed25519.pub root@"$server":/root/pve-install/admin.pub
-   ssh -t root@"$server"
+   python3 -m venv /root/pve-tools
+   . /root/pve-tools/bin/activate
+   python -m pip install .
    ```
 
 3. In rescue, identify both disks by model, serial and capacity. Check the
@@ -47,29 +44,44 @@ package sources and management access before starting the network.
    of the smaller disk limits the mirror.
 
    ```sh
-   cd /root/pve-install
    lsblk -o NAME,TYPE,SIZE,MODEL,SERIAL,FSTYPE,LABEL,MOUNTPOINTS
    ls -l /dev/disk/by-id/
    ```
 
-4. Set the node's final hostname, notification address and both whole-disk paths
-   in this Bash example. Run `plan` to inspect the rescue and disk boot modes,
-   disks, uplink MAC, addresses, gateway and guest bridge before writing to the
-   mirror. If the disks must boot in a different firmware mode from rescue,
-   change `auto` to `bios` or `uefi` in the shared options.
+4. Create the following `pve-install-hetzner` answer file as `pve01.toml` in
+   rescue. Enter the node's final hostname and notification email, and replace
+   both disk identifiers with the whole disks you intend to erase. Put your
+   workstation's public SSH key in `/root/admin.pub`.
 
-   ```bash
-   options=(
-       --target-firmware auto
-       --disk /dev/disk/by-id/ata-FIRST_DISK_SERIAL /dev/disk/by-id/ata-SECOND_DISK_SERIAL
-       --fqdn pve01.example.org
-       --email ops@example.org
-       --ssh-key admin.pub
-       --timezone Europe/Berlin
-   )
-   ./pve-install plan "${options[@]}"
-   ./prepare-rescue.sh
-   ./pve-install install "${options[@]}"
+   ```toml
+   schema-version = 1
+
+   [host]
+   fqdn = "pve01.example.org"
+   email = "ops@example.org"
+   timezone = "Europe/Berlin"
+
+   [access]
+   ssh-public-key-file = "/root/admin.pub"
+
+   [storage]
+   disks = [
+     "/dev/disk/by-id/ata-FIRST_DISK_SERIAL",
+     "/dev/disk/by-id/ata-SECOND_DISK_SERIAL",
+   ]
+
+   [installation]
+   target-firmware = "auto"
+   ```
+
+   Run `plan` to inspect disk identities, firmware, uplink and guest routing.
+   Set `target-firmware` to `bios` or `uefi` if the disks must boot in a
+   different mode from rescue.
+
+   ```sh
+   pve-install-hetzner plan --answer-file pve01.toml
+   bash src/pve_install_hetzner/prepare-rescue.sh
+   pve-install-hetzner install --answer-file pve01.toml
    ```
 
    Run the installation in a persistent terminal such as `tmux` if the SSH
@@ -85,7 +97,7 @@ package sources and management access before starting the network.
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` if SSH reports a change.
 
    ```sh
-   ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@"$server"
+   ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
    ```
 
    Open **<https://localhost:8006/**> and sign in as `root@pam` with the new
@@ -95,17 +107,18 @@ package sources and management access before starting the network.
 
 ## Disk firmware and Secure Boot<a id="disk-firmware-and-secure-boot"></a>
 
-`--target-firmware` selects the bootloader installed on **both** mirror disks.
-The default is `auto`. Both `plan` and `install` print how rescue started,
-the resolved disk mode and the mode to select on the next physical boot.
+`installation.target-firmware` selects the bootloader installed on **both**
+mirror disks. The default is `auto`. Both `plan` and `install` print how rescue
+started, the resolved disk mode and the mode to select on the next physical
+boot.
 
-| Rescue started in | `auto` (or omit option) | `bios` | `uefi` |
-| ----------------- | ----------------------- | ------ | ------ |
-| Legacy BIOS       | BIOS                    | BIOS   | UEFI   |
-| UEFI              | UEFI                    | BIOS   | UEFI   |
+| Rescue started in | `auto` (default) | `bios` | `uefi` |
+| ----------------- | ---------------- | ------ | ------ |
+| Legacy BIOS       | BIOS             | BIOS   | UEFI   |
+| UEFI              | UEFI             | BIOS   | UEFI   |
 
 For example, if rescue used legacy PXE and you intend to boot the disks with
-UEFI, set `--target-firmware uefi` for both commands. Confirm the server
+UEFI, set `target-firmware = "uefi"` in `[installation]`. Confirm the server
 supports the selected mode and use its firmware setup or one-time boot menu to
 select the disk. A BIOS target requires legacy boot support (CSM on UEFI
 hardware). Some Hetzner models support UEFI only.
@@ -134,10 +147,10 @@ boot entries back and checks that they select the installed mirror's pool GUID.
 |         Setting          | Installed configuration |
 | ------------------------ | ----------------------- |
 | Public uplink            | The rescue NIC's MAC is pinned to `uplink0`. The host uses `vmbr0` with its main IPv4 as a /32, a host route to the gateway and an optional global IPv6 address. Upstream DNS comes from rescue. |
-| Private guests           | Attach guests to `vmbr1`. The default is `192.168.20.0/24`, with gateway `192.168.20.1` and outbound IPv4 masquerading. Configure guest addresses and DNS statically. Use `--guest-subnet` for a different RFC 1918 network. |
-| Routed guest IPv6        | Optionally pass `--guest-ipv6` with a subprefix of the server's routed allocation that excludes the host address. Assign guests addresses from that prefix and use its first host address as their gateway. Inbound IPv6 is routable. Configure guest firewall policy before exposing services. |
-| Package updates          | The default enables the signed `pve-no-subscription` repository. Use `--repository enterprise` with a Proxmox subscription. Debian's installed sources are preserved. |
-| Local installation media | `--iso /path/to/proxmox-ve.iso` accepts a local amd64 release ISO by its published SHA-256, even if you renamed the file. Omit `--iso` to download the default image. |
+| Private guests           | Attach guests to `vmbr1`. The default is `192.168.20.0/24`, with gateway `192.168.20.1` and outbound IPv4 masquerading. Configure guest addresses and DNS statically. Set `network.guest-subnet` for a different RFC 1918 network. |
+| Routed guest IPv6        | Set `network.guest-ipv6` to a subprefix of the server's routed allocation that excludes the host address. Assign guests addresses from that prefix and use its first host address as their gateway. Inbound IPv6 is routable. Configure guest firewall policy before exposing services. |
+| Package updates          | The default enables the signed `pve-no-subscription` repository. Set `repository = "enterprise"` in `[installation]` with a Proxmox subscription. Debian's installed sources are preserved. |
+| Local installation media | `installation.iso` accepts a local amd64 release ISO by its published SHA-256, even if you renamed the file. Omit `iso` to download the default image. |
 
 Use `vmbr1` for ordinary guests. Attaching guests to `vmbr0` puts their MACs on
 the provider network and requires the corresponding Hetzner IP/MAC
@@ -149,8 +162,8 @@ enabling a default drop policy.
 
 ## Verification and recovery<a id="verification-and-recovery"></a>
 
-The installer also recognizes the stable amd64 ISOs for 9.0-1, 9.1-1 and 9.2-1
-by checksum. Installation with those images is untested.
+The packaged installer also recognizes the stable amd64 ISOs for 9.0-1, 9.1-1
+and 9.2-1 by checksum. Installation with those images is untested.
 [Current Proxmox ISOs](https://enterprise.proxmox.com/iso/) ·
 [Proxmox ISO archive](https://archive.proxmox.com/iso/)
 
@@ -234,9 +247,9 @@ On the tested Fujitsu, the firmware grouped the network entries together.
 `bootctl status` identifies the EFI partition that loaded systemd-boot.
 [Debian efibootmgr manual](https://manpages.debian.org/efibootmgr.8)
 
-The installer uses Proxmox's answer-file format, serial installer and
-pre-network first-boot service. The repository pins the amd64 ISO digests and
-the rescue APT signing key.
+The installer translates the reviewed settings into the native Proxmox answer
+file for the ISO's serial installer and pre-network first-boot service. The
+repository pins the amd64 ISO digests and the rescue APT signing key.
 [Proxmox automated installation](https://pve.proxmox.com/wiki/Automated_Installation)
 · [Official ISO and checksums](https://enterprise.proxmox.com/iso/)
 

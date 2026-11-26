@@ -14,7 +14,11 @@ and the project adheres to
 
 ## [Unreleased]
 
-- No changes yet.
+### Changed
+
+- Package the standalone Hetzner rescue installer as the Python application
+  `pve-install-hetzner`. Install it with pipx or uv and supply a TOML answer
+  file to `plan` or `install`.
 
 ## [1.0.0]
 
