@@ -13,6 +13,10 @@ if [[ -n $(git status --porcelain) ]]; then
   echo "Commit the files to test so the checks and artifacts use the same revision." >&2
   exit 1
 fi
+
+uv run --locked release config check
+version=$(uv run --locked release version check)
+
 artifacts=$(realpath -m -- "$1")
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -28,12 +32,9 @@ done
 for py in 3.12 3.13 3.14; do
   uv run --locked --isolated --python "$py" pytest -q
 done
-uv run --locked release config check
-uv run --locked release changelog check
-uv run --locked release build --out "$artifacts"
+uv run --locked release build --out "$artifacts" --expect "$version"
 uv run --locked release artifacts verify "$artifacts/artifacts.json"
 uv run --locked python tests/check_artifacts.py "$artifacts"
-version=$(uv run --locked python -c 'from importlib.metadata import version; print(version("pve-install-hetzner"))')
 
 cd "$scratch"
 wheels=("$artifacts"/*.whl)
