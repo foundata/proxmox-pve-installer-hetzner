@@ -351,3 +351,8 @@ Own and licensed trademarks used in this repository:
 
 This [project](https://foundata.com/en/projects/) was created and is maintained
 by [foundata](https://foundata.com/).
+
+`proxmox-pve-installer-hetzner` is *not* associated with Proxmox Server
+Solutions GmbH nor the official
+[Proxmox Virtual Environment (PVE)](https://www.proxmox.com/en/proxmox-virtual-environment/overview)
+project.
