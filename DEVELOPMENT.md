@@ -1,42 +1,147 @@
-# Development and releases
+# Development
 
 <!--
 SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-The repository is `proxmox-pve-installer-hetzner`. The PyPI distribution and
-the installed command are both `pve-install-hetzner`. Tag `v1.0.0` identifies
-the final standalone `pve-install` script. The CLI uses the Python standard
-library. Native tools such as QEMU, mtools and the Proxmox installer
-assistant are installed separately by the `prepare` command in rescue.
+For installation and operation, see the
+[project documentation](https://foundata.com/en/projects/proxmox-pve-installer-hetzner/#doc).
+To report an issue or submit a change, see [CONTRIBUTING.md](./CONTRIBUTING.md).
 
-See the [contribution guide](./CONTRIBUTING.md) for issue reporting and
-submission requirements.
+## Table of contents<a id="toc"></a>
 
-## Work from a checkout
+- [Prerequisites](#prerequisites)
+- [Getting started](#getting-started)
+- [Project structure](#project-structure)
+- [Development standards](#development-standards)
+- [Testing](#testing)
+  - [Local tests](#local-tests)
+  - [Test a wheel](#wheel-tests)
+  - [Test disk boots in a VM](#vm-boot)
+  - [Test a rescue installation](#rescue-installation-test)
+- [Development workflow](#development-workflow)
+- [Releases](#releases)
+  - [Resume an interrupted release](#resume-an-interrupted-release)
+- [Troubleshooting](#troubleshooting)
 
-Use uv with a supported Python from [pyproject.toml](./pyproject.toml).
-The development dependencies are locked in `uv.lock`.
+## Prerequisites<a id="prerequisites"></a>
+
+- For local development, install Git, uv and Python 3.12 or later. The
+  key-handling tests invoke `ssh-keygen`, and shell checks use Bash, ShellCheck
+  and shfmt.
+- For the release check, also install pipx and the test interpreters with
+  `uv python install 3.12 3.13 3.14`.
+- For an installation test, use an expendable Hetzner server that meets the
+  [rescue requirements](./README.md#installation). The CLI uses the Python
+  standard library. Its `prepare` command installs QEMU, mtools and the Proxmox
+  installer assistant in rescue.
+
+## Getting started<a id="getting-started"></a><a id="work-from-a-checkout"></a>
+
+Clone the
+[source repository](https://foundata.com/en/projects/proxmox-pve-installer-hetzner/#source),
+then install the locked development dependencies and check the CLI from the
+checkout root.
 
 ```sh
 uv sync --locked
 uv run --locked pve-install-hetzner --help
+```
+
+## Project structure<a id="project-structure"></a>
+
+The PyPI distribution and console command are both named `pve-install-hetzner`.
+Tag `v1.0.0` identifies the final standalone `pve-install` script.
+
+|                                Path                                | Responsibility |
+| ------------------------------------------------------------------ | -------------- |
+| [cli.py](./src/pve_install_hetzner/cli.py)                         | Parses CLI options, inspects the target disks and runs the ISO installer. |
+| [answer_files.py](./src/pve_install_hetzner/answer_files.py)       | Reads the TOML settings used to plan and install a node. |
+| [prepare-rescue.sh](./src/pve_install_hetzner/prepare-rescue.sh)   | Installs the native dependencies for rescue. |
+| [hetzner_network.py](./src/pve_install_hetzner/hetzner_network.py) | Reads the rescue uplink and renders the installed network configuration. |
+| [first_boot.py](./src/pve_install_hetzner/first_boot.py)           | Applies the host configuration before networking starts on first boot. |
+| [pve_boot.py](./src/pve_install_hetzner/pve_boot.py)               | Detects rescue firmware, pins the root pool and checks the bootloaders. |
+| [tests](./tests/)                                                  | Exercises the CLI and boot logic and checks the files shipped in the distributions. |
+| [release-check.sh](./scripts/release-check.sh)                     | Runs the Python matrix, builds the distributions and tests installation of the wheel. |
+
+## Development standards<a id="development-standards"></a>
+
+Run Ruff and mypy from the checkout root using the settings in
+[pyproject.toml](./pyproject.toml).
+
+```sh
 uv run --locked ruff check src tests
 uv run --locked ruff format --check src tests
 uv run --locked mypy src tests
+```
+
+For changes to either shell script, run the checks used by the release script.
+
+```sh
+bash -n scripts/release-check.sh
+bash -n src/pve_install_hetzner/prepare-rescue.sh
+shellcheck scripts/release-check.sh src/pve_install_hetzner/prepare-rescue.sh
+shfmt -i 2 -d scripts/release-check.sh src/pve_install_hetzner/prepare-rescue.sh
+```
+
+## Testing<a id="testing"></a>
+
+### Local tests<a id="local-tests"></a>
+
+Run the unit tests on the development host.
+
+```sh
 uv run --locked pytest
 ```
 
-To try an unpublished wheel, run `uv build` and install the resulting
-`dist/pve_install_hetzner-*.whl` by its full path using `pipx install` or
-`uv tool install`. Run `pve-install-hetzner --version` outside the checkout. Use
-a disposable host that meets the README's rescue requirements for a full
-installation test. Choose two expendable disks, run the README's plan, prepare
-and install commands, then boot from the resulting mirror and log in with the
-supplied SSH key.
+To run a single suite, pass its path, for example
+`uv run --locked pytest tests/test_firmware.py`.
 
-## Validate and release
+### Test a wheel<a id="wheel-tests"></a>
+
+Run `uv build` in the checkout. Use the full path to the resulting
+`dist/pve_install_hetzner-*.whl` with `pipx install` or `uv tool install`.
+Outside the checkout, run `pve-install-hetzner --version` and check that the
+installed CLI reports the package version. The [release check](#releases) also
+checks the source archive and installs the exact wheel with both tools.
+
+### Test disk boots in a VM<a id="vm-boot"></a>
+
+Install a mirror on disposable disk images. Detach the ISO, cold-boot the guest,
+then check the root pool, key-based SSH and the web interface through the SSH
+tunnel.
+
+For firmware changes, test both overrides. Start rescue in BIOS mode and install
+for UEFI, then reverse the modes. Use fresh EFI variables to exercise the
+fallback loader. To test a degraded mirror, boot a disposable VM with only one
+member attached and repeat with the other. If a second pool named `rpool` is
+present, check that the imported root pool has the intended GUID.
+
+### Test a rescue installation<a id="rescue-installation-test"></a>
+
+**Installation erases the selected disks.** Install the wheel on a disposable
+Hetzner server and follow [From rescue to first login](./README.md#quick-start).
+Match the serial numbers and target firmware in `plan` to the intended disks.
+Run `prepare` before `install`.
+
+For a physical boot, select the installed disk in the firmware menu. For a ZFS
+mirror, select each member in turn. After each boot, log in with the supplied
+SSH key and run the [post-boot checks](./README.md#post-boot). On a UEFI mirror,
+match the partition shown by `bootctl status` to the selected disk's `PARTUUID`.
+If a disk is missing from the menu, follow the
+[UEFI boot entry instructions](./README.md#missing-uefi-entries).
+
+## Development workflow<a id="development-workflow"></a>
+
+Add a regression test for the behavior you change. When adding packaged files,
+update the [distribution contents check](./tests/check_artifacts.py) and
+[test the wheel](#wheel-tests).
+
+In the change description, record the ISO, rescue and target firmware, and which
+disks were attached during each boot.
+
+## Releases<a id="releases"></a><a id="validate-and-release"></a>
 
 `pve-install-hetzner` follows Semantic Versioning. Each release has three
 outputs.
@@ -46,10 +151,9 @@ outputs.
 - A GitHub release with the changelog notes, both distributions and their
   SHA-256 manifest (`artifacts.json`).
 
-Use one Bash session on a clean `main` checkout. Local checks require Git, uv,
-pipx, ssh-keygen, ShellCheck and shfmt. Install the test interpreters with
-`uv python install 3.12 3.13 3.14`. For publication,
-`git remote get-url --push origin` must point to the GitHub repository
+Use one Bash session on a clean `main` checkout with the
+[release prerequisites](#prerequisites) installed. Check that
+`git remote get-url --push origin` points to the GitHub repository
 `foundata/proxmox-pve-installer-hetzner`. If the checkout has no remote yet, add
 it with
 `git remote add origin git@github.com:foundata/proxmox-pve-installer-hetzner.git`.
@@ -126,7 +230,7 @@ there, and a PyPI token that can publish `pve-install-hetzner`.
    uv run --locked release verify "${manifest}"
    ```
 
-### Resume an interrupted release
+### Resume an interrupted release<a id="resume-an-interrupted-release"></a>
 
 From the repository root, check the retained files and see which steps have
 completed. In a new Bash session, set `version` to the intended release and
@@ -159,3 +263,16 @@ the status command to check only local state. A publication command's
   release or final verification in step 5.
 - **If published content needs correction**, keep the existing tag, manifest
   and artifacts and prepare a new patch version.
+
+## Troubleshooting<a id="troubleshooting"></a>
+
+- **The key-handling test fails to start `ssh-keygen`.** Check that the OpenSSH
+  client tools are on the development host's `PATH`, then rerun
+  `uv run --locked pytest tests/test_packaged_cli.py`.
+- **The release check stops before pytest.** Run `git status --short` and
+  `uv run --locked release version check`. The check requires a clean checkout
+  and a dated changelog section matching the package version. For day-to-day
+  development, run the [local tests](#local-tests) directly.
+- **An installed server fails to boot or accept SSH.** Use the
+  [server recovery instructions](./README.md#troubleshooting) to inspect its
+  serial log, network and firmware entries.

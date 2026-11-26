@@ -1,19 +1,17 @@
-# Install Proxmox VE on a Hetzner dedicated server
+# Proxmox VE installer for Hetzner dedicated servers
 
 <!--
 SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-The
+**Install a standalone Proxmox VE node on a two-disk ZFS boot mirror from the
+Hetzner Linux rescue system.**
+
+Run
 [`pve-install-hetzner`](https://foundata.com/en/projects/proxmox-pve-installer-hetzner/)
-CLI from foundata installs a standalone Proxmox VE node with a two-disk ZFS boot
-mirror from the Hetzner Linux rescue system. The installer runs the pinned
-official ISO under KVM and passes through the two disks you select. Both boot
-partitions select the new pool by GUID so another drive can hold a pool with the
-same name. On the first physical boot, Proxmox configures the public uplink,
-guest networking, package sources and management access before starting the
-network.
+over SSH to preview the disks and network, then install Proxmox VE onto the two
+drives you select.
 
 <!-- rumdl-disable MD033 -->
 <!-- HTML for consistent rendering across limited platform parsers -->
@@ -29,41 +27,64 @@ network.
 </div>
 <!-- rumdl-enable MD033 -->
 
-## Table of contents<a id="table-of-contents"></a>
+## Table of contents<a id="toc"></a>
 
-- [From rescue to first login](#from-rescue-to-first-login)
-- [Disk firmware and Secure Boot](#disk-firmware-and-secure-boot)
-- [Network and repository settings](#network-and-repository-settings)
-- [Verification and recovery](#verification-and-recovery)
+- [Features](#features)
+- [Installation](#installation)
+- [Usage](#usage)
+  - [From rescue to first login](#quick-start)
+- [Disk firmware and Secure Boot](#firmware)
+- [Network and repository settings](#network-repositories)
+- [Compatibility](#compatibility)
+- [Verification and recovery](#recovery)
+  - [Post-boot checks](#post-boot)
+  - [Troubleshooting](#troubleshooting)
 - [Contributing](#contributing)
 - [Licensing, copyright](#licensing-copyright)
   - [Trademarks](#trademarks)
 - [Author information](#author-information)
 
-## From rescue to first login<a id="from-rescue-to-first-login"></a>
+## Features<a id="features"></a>
 
-1. Activate **Linux 64-bit** rescue in Hetzner Robot and reboot the server. Use
-   the Debian 13 rescue image on an x86-64 server with KVM, a single physical
-   uplink, a primary IPv4 address and two writable disks. Keep Secure Boot
-   disabled so Robot rescue remains available. Allow about 6 GiB of rescue
-   workspace for ISO preparation and 8 GiB of available RAM after preparation.
+- Run the official Proxmox VE ISO under KVM with both selected disks passed
+  through to the installer.
+- Choose BIOS or UEFI for the disks independently of how rescue booted. Both
+  disks' boot entries select the new ZFS pool by GUID, so another drive can hold
+  a pool with the same name.
+- Configure the public uplink, private guest network, package sources and
+  management access before networking starts on the first physical boot.
 
-2. Connect with `ssh -t root@SERVER_IP`. In rescue, install the CLI with
-   Debian's pipx. For an unpublished build, install a local wheel as described
-   in the [development guide](./DEVELOPMENT.md).
+## Installation<a id="installation"></a>
 
-   ```sh
-   apt-get update && apt-get install -y pipx
-   PIPX_BIN_DIR=/usr/local/bin pipx install 'pve-install-hetzner'
-   pve-install-hetzner --version
-   ```
+Activate **Linux 64-bit** rescue in Hetzner Robot and reboot the server. Use the
+Debian 13 rescue image on an x86-64 server with KVM, a single physical uplink, a
+primary IPv4 address and two writable disks. Keep Secure Boot disabled so Robot
+rescue remains available. Allow about 6 GiB of rescue workspace for ISO
+preparation and 8 GiB of available RAM after preparation.
 
-   If rescue already has uv, the equivalent installation is
-   `UV_TOOL_BIN_DIR=/usr/local/bin uv tool install 'pve-install-hetzner'`.
-   The Python package requires Python 3.12 or later. The Debian 13 rescue
-   image we tested included Python 3.13 and offered pipx through APT.
+Connect with `ssh -t root@SERVER_IP`. Install the CLI in rescue using Debian's
+pipx.
 
-3. In rescue, identify both disks by model, serial and capacity. Check the
+```sh
+apt-get update && apt-get install -y pipx
+PIPX_BIN_DIR=/usr/local/bin pipx install 'pve-install-hetzner'
+pve-install-hetzner --version
+```
+
+If rescue already has uv, use
+`UV_TOOL_BIN_DIR=/usr/local/bin uv tool install 'pve-install-hetzner'`. The CLI
+requires Python 3.12 or later. The Debian 13 rescue image we tested included
+Python 3.13 and offered pipx through APT. For an unpublished build, see
+[testing a local wheel](./DEVELOPMENT.md#wheel-tests).
+
+## Usage<a id="usage"></a>
+
+### From rescue to first login<a id="quick-start"></a>
+
+After [installing the CLI in rescue](#installation), keep the rescue SSH session
+open for these steps.
+
+1. In rescue, identify both disks by model, serial and capacity. Check the
    boot order if the machine contains another operating system. The capacity
    of the smaller disk limits the mirror.
 
@@ -72,7 +93,7 @@ network.
    ls -l /dev/disk/by-id/
    ```
 
-4. Create the following `pve-install-hetzner` answer file as `pve01.toml` in
+2. Create the following `pve-install-hetzner` answer file as `pve01.toml` in
    rescue. Enter the node's final hostname and notification email, and replace
    both disk identifiers with the whole disks you intend to erase. Put your
    workstation's public SSH key in `/root/admin.pub`.
@@ -104,22 +125,28 @@ network.
    Run `plan` to inspect disk identities, firmware, uplink and guest routing.
    Set `target-firmware` to `bios` or `uefi` if the disks must boot in a
    different mode from rescue.
+   If SSH is unreliable, use a persistent terminal such as `tmux`.
 
    ```sh
    pve-install-hetzner plan --answer-file pve01.toml
+   ```
+
+   `plan` previews the disks and network before installing any Proxmox tools.
+
+3. Check the disk identities, firmware mode and network in the plan. When they
+   match the intended server, run the next two commands in rescue. `prepare`
+   installs the native tools in temporary rescue. `install` asks for a fresh
+   root password for the web login and identifies the two disks it will
+   **erase**.
+
+   ```bash
    pve-install-hetzner prepare
    pve-install-hetzner install --answer-file pve01.toml
    ```
 
-   `plan` previews the disks and network before installing any Proxmox tools.
-   `prepare` installs those tools in the temporary rescue environment.
+   Follow the installation in the serial log under `/root/pve-console-*.log`.
 
-   Run the installation in a persistent terminal such as `tmux` if the SSH
-   connection is unreliable. Enter a fresh root password for the web login. The
-   final prompt identifies both devices that will be **erased**. The serial log
-   under `/root/pve-console-*.log` records the installer's progress.
-
-5. Once the installer confirms success on both boot partitions, reboot with
+4. Once the installer confirms success on both boot partitions, reboot with
    `systemctl reboot` and select either mirror disk in the mode printed by the
    installer. Rescue and the installed system have different SSH host keys.
    The Hetzner KVM console can display the installed fingerprint with
@@ -139,7 +166,7 @@ network.
    rpcbind. To use storage that requires it, unmask `rpcbind.service` and
    `rpcbind.socket`.
 
-## Disk firmware and Secure Boot<a id="disk-firmware-and-secure-boot"></a>
+## Disk firmware and Secure Boot<a id="firmware"></a>
 
 `installation.target-firmware` selects the bootloader installed on **both**
 mirror disks. The default is `auto`. Both `plan` and `install` print how rescue
@@ -176,7 +203,7 @@ For a BIOS target, the installer checks the MBR bootstrap, the GPT BIOS boot
 partition and the GRUB configuration on each disk. In both modes it reads the
 boot entries back and checks that they select the installed mirror's pool GUID.
 
-## Network and repository settings<a id="network-and-repository-settings"></a>
+## Network and repository settings<a id="network-repositories"></a>
 
 |         Setting          | Installed configuration |
 | ------------------------ | ----------------------- |
@@ -194,37 +221,22 @@ enabling a default drop policy.
 [Hetzner networking](https://docs.hetzner.com/robot/dedicated-server/network/net-config-debian-ubuntu/)
 · [Proxmox firewall](https://pve.proxmox.com/pve-docs/chapter-pve-firewall.html)
 
-## Verification and recovery<a id="verification-and-recovery"></a>
+## Compatibility<a id="compatibility"></a>
 
-The standalone installer at `v0.1.0` installed the Proxmox VE 8.2-1 ISO from
-Debian 12 rescue VMs. Separate BIOS and UEFI installations both cold-booted from
-their ZFS mirrors, accepted SSH with the supplied key, and served the web
-interface. Both disks were online in each mirror. The UEFI boot used a fresh
-firmware variable store.
-[Standalone installer](https://github.com/foundata/proxmox-pve-installer-hetzner/tree/v0.1.0)
+The packaged installer was tested with the Proxmox VE 9.3-1 ISO in BIOS and UEFI
+modes. It also recognizes the 9.0-1, 9.1-1 and 9.2-1 ISOs by checksum.
+Installation with those three images is untested. The earlier standalone
+installer was tested with Proxmox VE 8.2-1 in Debian 12 rescue VMs.
 
-The packaged installer also recognizes the stable amd64 ISOs for 9.0-1, 9.1-1
-and 9.2-1 by checksum. Installation with those images is untested.
-[Current Proxmox ISOs](https://enterprise.proxmox.com/iso/) ·
-[Proxmox ISO archive](https://archive.proxmox.com/iso/)
+The installer translates the reviewed settings into the native Proxmox answer
+file for the ISO's serial installer and pre-network first-boot service. The
+repository pins the amd64 ISO digests and the rescue APT signing key.
+[Proxmox automated installation](https://pve.proxmox.com/wiki/Automated_Installation)
+· [Official ISO and checksums](https://enterprise.proxmox.com/iso/)
 
-With the default Proxmox VE 9.3-1 ISO, both cross-mode installations passed in
-QEMU/KVM. A BIOS-booted rescue guest installed a UEFI mirror, and a UEFI-booted
-rescue guest installed a BIOS mirror. Each of the four disks then cold-booted
-alone, imported the expected ZFS pool in degraded mode, accepted SSH and
-served the web interface. Each UEFI boot used a fresh EFI variable store.
-On a Hetzner Fujitsu D3401-H2, both Micron SATA disks booted the BIOS
-installation when selected separately, with a second `rpool` present on
-the NVMe drives. Legacy PXE rescue also installed a fresh UEFI mirror on
-the SATA disks. The board required explicit firmware boot entries for that
-mirror. Selecting each entry booted Proxmox, and systemd-boot reported the
-corresponding EFI partition UUID. Both disks remained attached for the physical
-tests. Hetzner Linux rescue booted through UEFI IPv4 PXE with Secure Boot off.
-An unattended reboot with network boot first returned to the SATA installation.
+## Verification and recovery<a id="recovery"></a>
 
-Run `uv run --locked pytest tests/test_firmware.py` for the local firmware
-regression tests. They cover mode selection, Secure Boot reporting, missing UEFI
-firmware files and bootloader checks.
+### Post-boot checks<a id="post-boot"></a>
 
 After boot, these commands check the installed kernel, root mirror, synchronized
 boot partitions, routes, management listeners and signed update sources.
@@ -242,6 +254,10 @@ systemctl --failed
 apt-get update
 ```
 
+### Troubleshooting<a id="troubleshooting"></a>
+
+#### Installation stopped or the node is unreachable<a id="installation-stopped"></a>
+
 If installation stops, inspect the rescue serial log before rebooting. Running
 `install` again performs a fresh installation and asks for disk confirmation
 again. If the node boots but networking fails, use the KVM console to check
@@ -252,6 +268,8 @@ menu, check the selected firmware mode and, for UEFI, the Secure Boot setting
 on the KVM console. To return to rescue, activate it again in Robot and
 reset. Rescue files and logs are temporary.
 
+#### The boot prompt reports two matching pools<a id="matching-pools"></a>
+
 On a server with two pools named `rpool`, an initramfs error saying
 `more than one matching pool` can come from an older disk's bootloader.
 At the prompt, `uname -r` and `cat /proc/cmdline` show which kernel and root
@@ -260,6 +278,8 @@ numeric pool GUID. In the one-time boot menu, select each target disk by model
 and port. Once both boot, put the two target disks first in the firmware's
 local disk order and keep Hetzner network boot first overall. On the Fujitsu
 D3401-H2 the local order is under **Boot → Hard Disk Drive BBS Priorities**.
+
+#### The mirror disks are missing from the UEFI boot menu<a id="missing-uefi-entries"></a>
 
 If a UEFI-only boot menu lists network boot but neither installed disk,
 boot **Linux rescue itself in UEFI mode**. On the tested D3401-H2, native
@@ -287,12 +307,6 @@ test a particular disk for one boot. After reboot, check `efibootmgr -v` again.
 On the tested Fujitsu, the firmware grouped the network entries together.
 `bootctl status` identifies the EFI partition that loaded systemd-boot.
 [Debian efibootmgr manual](https://manpages.debian.org/efibootmgr.8)
-
-The installer translates the reviewed settings into the native Proxmox answer
-file for the ISO's serial installer and pre-network first-boot service. The
-repository pins the amd64 ISO digests and the rescue APT signing key.
-[Proxmox automated installation](https://pve.proxmox.com/wiki/Automated_Installation)
-· [Official ISO and checksums](https://enterprise.proxmox.com/iso/)
 
 ## Contributing<a id="contributing"></a>
 
