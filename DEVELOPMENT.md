@@ -11,6 +11,9 @@ the final standalone `pve-install` script. The CLI uses the Python standard
 library. Native tools such as QEMU, mtools and the Proxmox installer
 assistant are installed separately by the `prepare` command in rescue.
 
+See the [contribution guide](./CONTRIBUTING.md) for issue reporting and
+submission requirements.
+
 ## Work from a checkout
 
 Use uv with a supported Python from [pyproject.toml](./pyproject.toml).

@@ -15,12 +15,27 @@ same name. On the first physical boot, Proxmox configures the public uplink,
 guest networking, package sources and management access before starting the
 network.
 
+<!-- rumdl-disable MD033 -->
+<!-- HTML for consistent rendering across limited platform parsers -->
+<div align="center" id="project-readme-header">
+<br>
+<br>
+
+**⭐ Found this useful? Support open-source and star this project:**
+
+[![GitHub repository](https://img.shields.io/github/stars/foundata/proxmox-pve-installer-hetzner.svg)](https://github.com/foundata/proxmox-pve-installer-hetzner)
+
+<br>
+</div>
+<!-- rumdl-enable MD033 -->
+
 ## Table of contents<a id="table-of-contents"></a>
 
 - [From rescue to first login](#from-rescue-to-first-login)
 - [Disk firmware and Secure Boot](#disk-firmware-and-secure-boot)
 - [Network and repository settings](#network-and-repository-settings)
 - [Verification and recovery](#verification-and-recovery)
+- [Contributing](#contributing)
 - [Licensing, copyright](#licensing-copyright)
   - [Trademarks](#trademarks)
 - [Author information](#author-information)
@@ -279,6 +294,12 @@ repository pins the amd64 ISO digests and the rescue APT signing key.
 [Proxmox automated installation](https://pve.proxmox.com/wiki/Automated_Installation)
 · [Official ISO and checksums](https://enterprise.proxmox.com/iso/)
 
+## Contributing<a id="contributing"></a>
+
+See the [contribution guide](./CONTRIBUTING.md) to report issues or submit
+changes. To report a vulnerability privately, follow the
+[security policy](./SECURITY.md).
+
 ## Licensing, copyright<a id="licensing-copyright"></a>
 
 <!--REUSE-IgnoreStart-->
@@ -299,6 +320,8 @@ components. The repository conforms to the
 an
 [SPDX software bill of materials (SBOM)](https://en.wikipedia.org/wiki/Software_Package_Data_Exchange).
 <!--REUSE-IgnoreEnd-->
+
+[![REUSE status](https://api.reuse.software/badge/github.com/foundata/proxmox-pve-installer-hetzner)](https://api.reuse.software/info/github.com/foundata/proxmox-pve-installer-hetzner)
 
 
 ### Trademarks<a id="trademarks"></a>
