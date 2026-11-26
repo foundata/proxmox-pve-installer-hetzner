@@ -19,6 +19,8 @@ import tempfile
 from importlib import resources
 from importlib.metadata import version
 from pathlib import Path
+from types import FrameType
+from typing import NotRequired, TypedDict
 
 from .answer_files import load_answers
 from .hetzner_network import network_config, resolvers
@@ -38,11 +40,32 @@ OVMF_CODE = Path("/usr/share/OVMF/OVMF_CODE_4M.fd")
 OVMF_VARS = Path("/usr/share/OVMF/OVMF_VARS_4M.fd")
 
 
-def output(*args):
-    return subprocess.check_output(args, text=True).strip()
+# Column names and units come from lsblk -bJ.
+DiskNode = TypedDict(
+    "DiskNode",
+    {
+        "name": str,
+        "type": str,
+        "size": int,
+        "ro": bool,
+        "model": str | None,
+        "serial": str | None,
+        "log-sec": int,
+        "phy-sec": int,
+        "mountpoints": list[str | None],
+        "children": NotRequired[list["DiskNode"]],
+    },
+)
+type TargetDisk = tuple[Path, DiskNode]
 
 
-def inspect_disk(arg):
+def output(*args: str | Path) -> str:
+    """Return the stripped text output of an inventory command."""
+    return subprocess.check_output(args, text=True, timeout=30).strip()
+
+
+def inspect_disk(arg: str) -> TargetDisk:
+    """Resolve a disk identifier and reject occupied or unsuitable devices."""
     disk = Path(arg).resolve(strict=True)
     if not disk.is_block_device() or not re.fullmatch(
         r"/dev/[a-zA-Z0-9_-]+", str(disk)
@@ -50,7 +73,8 @@ def inspect_disk(arg):
         raise ValueError(f"{disk} must be a whole block device")
     columns = "NAME,TYPE,SIZE,RO,MODEL,SERIAL,LOG-SEC,PHY-SEC,MOUNTPOINTS"
     tree = json.loads(output("lsblk", "-bJ", "-o", columns, disk))
-    (node,) = tree["blockdevices"]
+    nodes: list[DiskNode] = tree["blockdevices"]
+    (node,) = nodes
     if node["type"] != "disk" or node["ro"] or node["size"] < 16 * GIB:
         raise ValueError(f"{disk} must be a writable whole disk of at least 16 GiB")
     for part in [node, *node.get("children", [])]:
@@ -67,7 +91,8 @@ def inspect_disk(arg):
     return disk, node
 
 
-def target_disks(args):
+def target_disks(args: list[str]) -> list[TargetDisk]:
+    """Check both ZFS members and preserve their inventory for confirmation."""
     disks = [inspect_disk(arg) for arg in args]
     if disks[0][0] == disks[1][0]:
         raise ValueError("choose two different disks for the mirror")
@@ -77,6 +102,7 @@ def target_disks(args):
 
 
 def read_public_key(args: argparse.Namespace) -> str:
+    """Validate one OpenSSH public key and discard its optional comment."""
     contents: str = (
         args.ssh_key.read_text(encoding="utf-8")
         if args.ssh_key
@@ -94,12 +120,16 @@ def read_public_key(args: argparse.Namespace) -> str:
         input=key + "\n",
         text=True,
         stdout=subprocess.DEVNULL,
+        timeout=10,
         check=True,
     )
     return key
 
 
-def target_files(args, address, interfaces, sysctl):
+def target_files(
+    args: argparse.Namespace, address: str, interfaces: str, sysctl: str
+) -> dict[str, str]:
+    """Render the files the first-boot service will install on the new host."""
     short = args.fqdn.split(".")[0]
     hosts = (
         f"127.0.0.1 localhost\n{address} {args.fqdn} {short}\n"
@@ -122,7 +152,8 @@ def target_files(args, address, interfaces, sysctl):
     return files
 
 
-def first_boot(files):
+def first_boot(files: dict[str, str]) -> str:
+    """Embed the standalone first-boot hook and its settings in one executable."""
     template = (
         resources.files("pve_install_hetzner")
         .joinpath("first_boot.py")
@@ -131,18 +162,23 @@ def first_boot(files):
     return "#!/usr/bin/python3\n" + template + f"\nconfigure({files!r})\n"
 
 
-def password_hash():
+def password_hash() -> str:
+    """Prompt twice on a terminal and send the new password to OpenSSL over stdin."""
     if not sys.stdin.isatty():
         raise ValueError("run install in an interactive terminal (ssh -t)")
     password = getpass.getpass("New root password for Proxmox PAM login: ")
     if len(password) < 8 or password != getpass.getpass("Confirm new password: "):
         raise ValueError("passwords must match and contain at least eight characters")
     return subprocess.check_output(
-        ["openssl", "passwd", "-6", "-stdin"], text=True, input=password + "\n"
+        ["openssl", "passwd", "-6", "-stdin"],
+        text=True,
+        input=password + "\n",
+        timeout=10,
     ).strip()
 
 
-def answer(args, mac, key, hashed):
+def answer(args: argparse.Namespace, mac: str, key: str, hashed: str) -> str:
+    """Render the Proxmox unattended installer answer file."""
     quote = json.dumps
     return f"""[global]
 keyboard = "en-us"
@@ -175,7 +211,15 @@ ordering = "before-network"
 """
 
 
-def install(args, disks, mac, files, key, target_firmware):
+def install(
+    args: argparse.Namespace,
+    disks: list[TargetDisk],
+    mac: str,
+    files: dict[str, str],
+    key: str,
+    target_firmware: str,
+) -> None:
+    """Prepare the ISO, confirm both disks, and run the installer under KVM."""
     for tool in (
         "proxmox-auto-install-assistant",
         "xorriso",
@@ -198,7 +242,7 @@ def install(args, disks, mac, files, key, target_firmware):
                 )
     with tempfile.TemporaryDirectory(dir="/root", prefix="pve-install-") as temp:
         work = Path(temp)
-        iso = args.iso or work / DEFAULT_ISO
+        iso: Path = args.iso or work / DEFAULT_ISO
         if args.iso is None:
             subprocess.run(
                 [
@@ -213,6 +257,7 @@ def install(args, disks, mac, files, key, target_firmware):
                     f"https://enterprise.proxmox.com/iso/{DEFAULT_ISO}",
                 ],
                 check=True,
+                timeout=1800,
             )
         with iso.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
@@ -225,13 +270,15 @@ def install(args, disks, mac, files, key, target_firmware):
                 "insufficient rescue workspace to build the installation ISO"
             )
         toml = work / "answer.toml"
-        toml.write_text(answer(args, mac, key, password_hash()))
+        toml.write_text(answer(args, mac, key, password_hash()), encoding="utf-8")
         hook = work / "first-boot"
-        hook.write_text(first_boot(files))
+        hook.write_text(first_boot(files), encoding="utf-8")
         hook.chmod(0o700)
         cdrom = work / "install.iso"
         subprocess.run(
-            ["proxmox-auto-install-assistant", "validate-answer", toml], check=True
+            ["proxmox-auto-install-assistant", "validate-answer", toml],
+            check=True,
+            timeout=60,
         )
         subprocess.run(
             [
@@ -250,6 +297,7 @@ def install(args, disks, mac, files, key, target_firmware):
                 cdrom,
             ],
             check=True,
+            timeout=900,
         )
         subprocess.run(
             [
@@ -266,8 +314,9 @@ def install(args, disks, mac, files, key, target_firmware):
                 work / "initrd",
             ],
             check=True,
+            timeout=900,
         )
-        qemu = [
+        qemu: list[str | Path] = [
             "qemu-system-x86_64",
             "-enable-kvm",
             "-machine",
@@ -320,7 +369,9 @@ def install(args, disks, mac, files, key, target_firmware):
                 ]
             )
         available = re.search(
-            r"^MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text(), re.MULTILINE
+            r"^MemAvailable:\s+(\d+)",
+            Path("/proc/meminfo").read_text(encoding="utf-8"),
+            re.MULTILINE,
         )
         if not available or int(available[1]) < 8 * 1024**2:
             raise ValueError(
@@ -352,6 +403,7 @@ def install(args, disks, mac, files, key, target_firmware):
 
 
 def argument_parser() -> argparse.ArgumentParser:
+    """Construct the rescue commands and their execution options."""
     p = argparse.ArgumentParser(prog="pve-install-hetzner", description=__doc__)
     p.add_argument(
         "--version",
@@ -381,6 +433,7 @@ def argument_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    """Check the rescue environment and dispatch the requested installation step."""
     p = argument_parser()
     args = p.parse_args()
     if (
@@ -466,7 +519,7 @@ def main() -> None:
             p.error(message)
         print(message)
     if args.action == "install":
-        with open("/run/lock/pve-rescue-install.lock", "a") as lock:
+        with open("/run/lock/pve-rescue-install.lock", "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             install(args, disks, mac, files, key, target)
             pin_root_pool([path for path, _ in disks], target)
@@ -476,11 +529,13 @@ def main() -> None:
         )
 
 
-def interrupted(signum, _frame):
+def interrupted(signum: int, _frame: FrameType | None) -> None:
+    """Unwind the current installation when rescue receives a termination signal."""
     raise SystemExit(f"Interrupted by {signal.Signals(signum).name}")
 
 
 def entry_point() -> None:
+    """Run the CLI with signal handling and report operator-facing errors on stderr."""
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
     try:

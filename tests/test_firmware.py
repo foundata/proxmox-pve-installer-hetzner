@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import argparse
 import io
 import json
 import os
@@ -10,9 +11,10 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import override
 from unittest.mock import Mock, patch
 
-from pve_install_hetzner.cli import main
+from pve_install_hetzner import cli as installer
 from pve_install_hetzner.pve_boot import (
     detect_rescue_firmware,
     pin_root_pool,
@@ -22,7 +24,7 @@ from pve_install_hetzner.pve_boot import (
 
 
 class RescueFirmwareTest(unittest.TestCase):
-    def test_sysfs_states(self):
+    def test_sysfs_states(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             efi = Path(directory) / "efi"
             self.assertEqual(
@@ -49,7 +51,8 @@ class RescueFirmwareTest(unittest.TestCase):
 class FirmwareCliTest(unittest.TestCase):
     """Exercise argument parsing, plan output and dispatch without accessing disks."""
 
-    def setUp(self):
+    @override
+    def setUp(self) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.answer_path = directory / "answers.toml"
         self.install = Mock()
@@ -57,7 +60,7 @@ class FirmwareCliTest(unittest.TestCase):
         self.detect = Mock()
         self.enterContext(
             patch.dict(
-                main.__globals__,
+                vars(installer),
                 {
                     "target_disks": lambda _: [
                         ("/dev/a", {"model": "test", "serial": "A", "size": 1}),
@@ -69,7 +72,7 @@ class FirmwareCliTest(unittest.TestCase):
                     "detect_rescue_firmware": self.detect,
                     "install": self.install,
                     "pin_root_pool": self.pin,
-                    "open": lambda *_: (directory / "lock").open("a"),
+                    "open": lambda *_, **_kwargs: (directory / "lock").open("a"),
                 },
             )
         )
@@ -96,10 +99,10 @@ class FirmwareCliTest(unittest.TestCase):
         argv = ["pve-install-hetzner", action, "--answer-file", str(self.answer_path)]
         self.answer_path.write_text("\n".join(lines), encoding="utf-8")
         with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as out:
-            main()
+            installer.main()
         return out.getvalue()
 
-    def test_rescue_and_target_matrix(self):
+    def test_rescue_and_target_matrix(self) -> None:
         labels = {"bios": "Legacy BIOS", "uefi": "UEFI"}
         for rescue, rescue_label in labels.items():
             self.detect.return_value = (
@@ -109,7 +112,7 @@ class FirmwareCliTest(unittest.TestCase):
             for requested in (None, "auto", "bios", "uefi"):
                 with self.subTest(rescue=rescue, requested=requested):
                     automatic = requested in (None, "auto")
-                    expected = rescue if automatic else requested
+                    expected = rescue if requested in (None, "auto") else requested
                     reason = "automatic" if automatic else "explicit override"
                     options = (
                         [f'installation.target-firmware = "{requested}"']
@@ -129,7 +132,7 @@ class FirmwareCliTest(unittest.TestCase):
                     self.install.reset_mock()
                     self.pin.reset_mock()
 
-    def test_secure_boot_enabled_blocks_install_even_with_bios_override(self):
+    def test_secure_boot_enabled_blocks_install_even_with_bios_override(self) -> None:
         self.detect.return_value = ("uefi", "enabled")
         for target in ("bios", "uefi"):
             with self.subTest(target=target):
@@ -140,32 +143,36 @@ class FirmwareCliTest(unittest.TestCase):
                 self.install.assert_not_called()
                 self.pin.assert_not_called()
 
-    def test_unknown_state_is_reported(self):
+    def test_unknown_state_is_reported(self) -> None:
         self.detect.return_value = ("uefi", "unknown")
         self.assertIn("Rescue Secure Boot     unknown", self.cli("plan"))
 
 
 class FirmwarePreflightTest(unittest.TestCase):
-    def test_uefi_requires_code_and_variable_template_before_iso_preparation(self):
+    def test_uefi_requires_code_and_variable_template_before_iso_preparation(
+        self,
+    ) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         code, variables = directory / "code", directory / "vars"
         self.enterContext(patch("shutil.which", return_value="/usr/bin/tool"))
         self.enterContext(
-            patch.dict(main.__globals__, {"OVMF_CODE": code, "OVMF_VARS": variables})
+            patch.dict(vars(installer), {"OVMF_CODE": code, "OVMF_VARS": variables})
         )
-        install = main.__globals__["install"]
         for missing in (code, variables):
             with self.subTest(missing=missing):
                 with self.assertRaisesRegex(ValueError, str(missing)):
-                    install(None, [], None, {}, None, "uefi")
+                    installer.install(argparse.Namespace(), [], "", {}, "", "uefi")
                 missing.write_bytes(b"firmware")
 
 
 class BiosBootTest(unittest.TestCase):
-    def test_missing_bootstrap_or_grub_image(self):
+    def test_missing_bootstrap_or_grub_image(self) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         disk, core = directory / "disk", directory / "bios"
-        partition = {"name": core, "parttype": "21686148-6449-6e6f-744e-656564454649"}
+        partition = {
+            "name": str(core),
+            "parttype": "21686148-6449-6e6f-744e-656564454649",
+        }
         mbr = bytearray(512)
         mbr[510:] = b"\x55\xaa"
         disk.write_bytes(mbr)
@@ -184,7 +191,7 @@ class BiosBootTest(unittest.TestCase):
 
 class FallbackLoaderTest(unittest.TestCase):
     @staticmethod
-    def amd64_loader():
+    def amd64_loader() -> bytearray:
         image = bytearray(512)
         image[:2] = b"MZ"
         image[0x3C] = 128
@@ -193,8 +200,8 @@ class FallbackLoaderTest(unittest.TestCase):
         image[220] = 10
         return image
 
-    def test_missing_loader_on_second_member_stops_verification(self):
-        def inventory(*args):
+    def test_missing_loader_on_second_member_stops_verification(self) -> None:
+        def inventory(*args: str) -> str:
             command, disk = args[0], args[-1]
             if command == "lsblk":
                 children = [{"name": f"{disk}{n}", "partn": n} for n in (1, 2, 3)]
@@ -204,10 +211,10 @@ class FallbackLoaderTest(unittest.TestCase):
             self.assertEqual(command, "mdir")
             return "::/loader/entries/proxmox-test.conf"
 
-        def read_file(command):
+        def read_file(command: list[str], *, timeout: int) -> bytes:
             if command[-1] == "::/EFI/BOOT/BOOTX64.EFI":
                 if command[2] == "/dev/a2":
-                    return self.amd64_loader()
+                    return bytes(self.amd64_loader())
                 raise subprocess.CalledProcessError(1, command)
             return b"options root=ZFS=123/ROOT/pve-1"
 
@@ -226,11 +233,13 @@ class FallbackLoaderTest(unittest.TestCase):
         self.assertEqual(error.exception.cmd[2], "/dev/b2")
 
     @patch("pve_install_hetzner.pve_boot.subprocess.check_output")
-    def test_amd64_efi_application(self, read):
+    def test_amd64_efi_application(self, read: Mock) -> None:
         image = self.amd64_loader()
         read.return_value = bytes(image)
         verify_uefi_fallback("esp2")
-        read.assert_called_once_with(["mtype", "-i", "esp2", "::/EFI/BOOT/BOOTX64.EFI"])
+        read.assert_called_once_with(
+            ["mtype", "-i", "esp2", "::/EFI/BOOT/BOOTX64.EFI"], timeout=30
+        )
         for offset in (0, 0x3C, 128, 132, 152, 220):
             with self.subTest(offset=offset):
                 corrupted = image.copy()

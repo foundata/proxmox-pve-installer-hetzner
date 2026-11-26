@@ -8,27 +8,59 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from typing import TypedDict
 
 
-def ip_info(*args):
-    return json.loads(subprocess.check_output(["ip", "-j", *args]))
+class Route(TypedDict):
+    """Default route fields consumed from iproute2 JSON output."""
+
+    dev: str
+    gateway: str
 
 
-def default_route(family, optional=False):
-    routes = ip_info(family, "route", "show", "default")
-    if optional and not routes:
+class Address(TypedDict):
+    """IP address fields used to derive the installed network configuration."""
+
+    local: str
+    family: str
+    scope: str
+    prefixlen: int
+
+
+class Link(TypedDict):
+    """Link information for the physical rescue uplink."""
+
+    address: str
+    addr_info: list[Address]
+
+
+def ip_output(*args: str) -> bytes:
+    """Read iproute2 JSON output for the requested network objects."""
+    return subprocess.check_output(["ip", "-j", *args], timeout=30)
+
+
+def default_route(family: str) -> Route | None:
+    """Return the unique default route, or None if the address family has none."""
+    routes: list[Route] = json.loads(ip_output(family, "route", "show", "default"))
+    if not routes:
         return None
     if len(routes) != 1 or not routes[0].get("gateway"):
         raise ValueError(f"expected one {family} default route with a gateway")
     return routes[0]
 
 
-def network_config(private_subnet, guest_ipv6):
+def network_config(
+    private_subnet: str, guest_ipv6: str | None
+) -> tuple[str, str, str, str]:
+    """Render host and guest interfaces using the rescue addresses and gateway."""
     route = default_route("-4")
+    if route is None:
+        raise ValueError("expected one -4 default route with a gateway")
     nic = route["dev"]
     if not (Path("/sys/class/net") / nic / "device").exists():
         raise ValueError("the rescue uplink must be a physical Ethernet interface")
-    (link,) = ip_info("address", "show", "dev", nic)
+    links: list[Link] = json.loads(ip_output("address", "show", "dev", nic))
+    (link,) = links
     mac = link["address"]
     if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
         raise ValueError("expected a 48-bit Ethernet address")
@@ -66,7 +98,7 @@ iface vmbr0 inet static
     post-up ip route replace {gateway}/32 dev vmbr0
     post-up ip route replace default via {gateway} dev vmbr0
 """
-    v6route = default_route("-6", optional=True)
+    v6route = default_route("-6")
     ipv6 = [
         ipaddress.IPv6Interface(f"{a['local']}/{a['prefixlen']}")
         for a in addresses
@@ -122,12 +154,13 @@ iface vmbr1 inet static
     )
 
 
-def resolvers():
+def resolvers() -> str:
+    """Select up to three upstream DNS servers usable by the installed host."""
     for path in ("/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"):
         if not Path(path).is_file():
             continue
         servers = []
-        for line in Path(path).read_text().splitlines():
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
             fields = line.split()
             if len(fields) >= 2 and fields[0] == "nameserver":
                 address = ipaddress.ip_address(fields[1])

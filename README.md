@@ -184,9 +184,9 @@ corresponding EFI partition UUID. Both disks remained attached for the physical
 tests. Hetzner Linux rescue booted through UEFI IPv4 PXE with Secure Boot off.
 An unattended reboot with network boot first returned to the SATA installation.
 
-Run `python3 -m unittest discover -s tests` for the local firmware regression
-tests. They cover mode selection, Secure Boot reporting, missing UEFI firmware
-files and bootloader checks.
+Run `uv run --locked pytest tests/test_firmware.py` for the local firmware
+regression tests. They cover mode selection, Secure Boot reporting, missing UEFI
+firmware files and bootloader checks.
 
 After boot, these commands check the installed kernel, root mirror, synchronized
 boot partitions, routes, management listeners and signed update sources.

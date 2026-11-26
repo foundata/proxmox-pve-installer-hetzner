@@ -5,10 +5,12 @@
 
 import json
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 
-def detect_rescue_firmware(efi=Path("/sys/firmware/efi")):
+def detect_rescue_firmware(efi: Path = Path("/sys/firmware/efi")) -> tuple[str, str]:
+    """Read the rescue firmware mode and Secure Boot state from sysfs."""
     if not efi.is_dir():
         return "bios", "Not observable from legacy BIOS"
     variable = efi / "efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
@@ -20,11 +22,13 @@ def detect_rescue_firmware(efi=Path("/sys/firmware/efi")):
     return "uefi", {b"\x00": "disabled", b"\x01": "enabled"}.get(value, "unknown")
 
 
-def output(*args):
-    return subprocess.check_output(args, text=True).strip()
+def output(*args: str | Path) -> str:
+    """Return the stripped text output of a boot inspection command."""
+    return subprocess.check_output(args, text=True, timeout=30).strip()
 
 
-def verify_bios_boot(disk, partition):
+def verify_bios_boot(disk: Path, partition: Mapping[str, str]) -> None:
+    """Check the disk bootstrap signature and the installed GRUB core image."""
     with disk.open("rb") as device:
         mbr = device.read(512)
     if mbr[510:] != b"\x55\xaa" or not any(mbr[:440]):
@@ -36,10 +40,11 @@ def verify_bios_boot(disk, partition):
             raise ValueError(f"empty BIOS boot image on {partition['name']}")
 
 
-def verify_uefi_fallback(esp):
+def verify_uefi_fallback(esp: str) -> None:
+    """Verify the EFI partition contains an amd64 fallback loader."""
     # A host with fresh EFI variables boots the default amd64 executable.
     path = "::/EFI/BOOT/BOOTX64.EFI"
-    image = subprocess.check_output(["mtype", "-i", esp, path])
+    image = subprocess.check_output(["mtype", "-i", esp, path], timeout=30)
     pe = int.from_bytes(image[0x3C:0x40], "little")
     optional_header = pe + 24
     if not (
@@ -53,11 +58,12 @@ def verify_uefi_fallback(esp):
         raise ValueError(f"{esp} {path} is not an amd64 EFI application")
 
 
-def pin_root_pool(disks, target_firmware):
+def pin_root_pool(disks: list[Path], target_firmware: str) -> None:
+    """Verify both mirror bootloaders and select the same ZFS pool by numeric GUID."""
     members = []
     for disk in disks:
-        subprocess.run(["blockdev", "--rereadpt", disk], check=True)
-        subprocess.run(["udevadm", "settle", "--timeout=30"], check=True)
+        subprocess.run(["blockdev", "--rereadpt", disk], check=True, timeout=60)
+        subprocess.run(["udevadm", "settle", "--timeout=30"], check=True, timeout=60)
         tree = json.loads(output("lsblk", "-Jpo", "NAME,PARTN,PARTTYPE", disk))
         parts = {p["partn"]: p for p in tree["blockdevices"][0].get("children", [])}
         if not {1, 2, 3}.issubset(parts):
@@ -88,7 +94,7 @@ def pin_root_pool(disks, target_firmware):
             raise ValueError(f"missing boot entries on {esp}")
         for entry in entries:
             cmd = ["mtype", "-i", esp, entry]
-            content = subprocess.check_output(cmd)
+            content = subprocess.check_output(cmd, timeout=30)
             old = b"root=ZFS=rpool/ROOT/"
             new = f"root=ZFS={guid}/ROOT/".encode()
             updated = content.replace(old, new)
@@ -96,9 +102,12 @@ def pin_root_pool(disks, target_firmware):
                 raise ValueError(f"missing ZFS root argument in {esp} {entry}")
             if updated != content:
                 subprocess.run(
-                    ["mcopy", "-o", "-i", esp, "-", entry], input=updated, check=True
+                    ["mcopy", "-o", "-i", esp, "-", entry],
+                    input=updated,
+                    check=True,
+                    timeout=30,
                 )
-            if subprocess.check_output(cmd) != updated:
+            if subprocess.check_output(cmd, timeout=30) != updated:
                 raise ValueError(f"failed to verify boot entry in {esp} {entry}")
     loader = "UEFI fallback loader" if target_firmware == "uefi" else "BIOS bootstrap"
     print(f"Both disks contain the {loader} and select ZFS pool {members[0][1]}.")
