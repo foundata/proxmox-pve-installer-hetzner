@@ -150,8 +150,9 @@ for partition do
         set -- "$esp/grub/grub.cfg"
     fi
     for entry do
-        awk -v expected="$expected" '
-        $1 == "options" || ($1 == "linux" && $2 ~ /vmlinuz-/) {
+        awk -v expected="$expected" -v firmware="$firmware" '
+        (firmware == "uefi" && $1 == "options") ||
+        (firmware == "bios" && $1 == "linux" && $2 ~ /vmlinuz-/) {
             seen=1; root=""; marker=0
             for (i=2; i<=NF; i++) {
                 if ($i ~ /^root=/) root=$i
