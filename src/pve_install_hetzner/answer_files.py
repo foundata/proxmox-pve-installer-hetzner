@@ -6,6 +6,8 @@
 import argparse
 import os
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -100,6 +102,43 @@ def load_answers(args: argparse.Namespace) -> None:
         raise ValueError("choose only one root password source in [access]")
 
 
+def _is_rescue_storage(device: int) -> bool:
+    """Recognize the live root, memory filesystems and remote shares by device."""
+    if device == Path("/").stat().st_dev:
+        return True
+    number = f"{os.major(device)}:{os.minor(device)}"
+    with Path("/proc/self/mountinfo").open(
+        encoding="utf-8", errors="surrogateescape"
+    ) as mounts:
+        for line in mounts:
+            mount, filesystem = line.split(" - ", 1)
+            if mount.split()[2] == number:
+                return filesystem.split()[0] in {
+                    "tmpfs",
+                    "ramfs",
+                    "nfs",
+                    "nfs4",
+                    "cifs",
+                    "smb3",
+                    "fuse.sshfs",
+                }
+    return False
+
+
+@contextmanager
+def _answer_directory(parent: Path) -> Iterator[Path]:
+    # Pin the directory so a replaced symlink or a new mount cannot redirect the write.
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if not _is_rescue_storage(os.fstat(fd).st_dev):
+            raise ValueError(
+                f"{parent}: choose a directory on the live rescue filesystem, such as /root"
+            )
+        yield Path(f"/proc/self/fd/{fd}")
+    finally:
+        os.close(fd)
+
+
 def save_answers(args: argparse.Namespace, path: Path) -> None:
     """Atomically save the reviewed settings, including only credential references."""
     import tomli_w
@@ -123,23 +162,31 @@ def save_answers(args: argparse.Namespace, path: Path) -> None:
             value = [str(Path(disk).absolute()) for disk in value]
         tables.setdefault(table, {})[key] = value
     document.update(tables)
-    for item in (
-        args.iso,
-        args.ssh_key,
-        args.root_password_file,
-        args.root_password_hash_file,
-    ):
-        if item is not None and item != Path("-") and item.resolve() == path.resolve():
-            raise ValueError(
-                "the output answer file must differ from referenced input files"
-            )
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise ValueError(f"{path}: choose a regular file for the reviewed answers")
-    with NamedTemporaryFile(dir=path.parent, delete=False) as target:
-        temp = Path(target.name)
-        try:
-            tomli_w.dump(document, target)
-            target.flush()
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
+    with _answer_directory(path.parent) as directory:
+        destination = directory / path.name
+        for item in (
+            args.iso,
+            args.ssh_key,
+            args.root_password_file,
+            args.root_password_hash_file,
+        ):
+            if (
+                item is not None
+                and item != Path("-")
+                and item.resolve() == destination.resolve()
+            ):
+                raise ValueError(
+                    "the output answer file must differ from referenced input files"
+                )
+        if destination.is_symlink() or (
+            destination.exists() and not destination.is_file()
+        ):
+            raise ValueError(f"{path}: choose a regular file for the reviewed answers")
+        with NamedTemporaryFile(dir=directory, delete=False) as target:
+            temp = Path(target.name)
+            try:
+                tomli_w.dump(document, target)
+                target.flush()
+                os.replace(temp, destination)
+            finally:
+                temp.unlink(missing_ok=True)

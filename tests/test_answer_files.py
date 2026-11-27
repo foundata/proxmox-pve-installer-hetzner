@@ -4,10 +4,14 @@
 """Exercise the public answer-file format independently of rescue hardware."""
 
 import argparse
+import io
+import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from pve_install_hetzner import answer_files
 from pve_install_hetzner.answer_files import load_answers, save_answers
 
 
@@ -108,3 +112,59 @@ def test_save_preserves_referenced_input_files(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="referenced input"):
         save_answers(args, secret)
     assert secret.read_text() == "untouched"
+
+
+@pytest.mark.parametrize(
+    "filesystem,allowed",
+    [
+        ("tmpfs", True),
+        ("nfs4", True),
+        ("ext4", False),
+        ("btrfs", False),
+        ("zfs", False),
+        ("overlay", False),
+    ],
+)
+def test_answer_location_on_separate_mount(filesystem: str, allowed: bool) -> None:
+    # Bind mounts retain the backing filesystem type and device number.
+    device = os.makedev(240, 99)
+    mounts = f"31 20 240:99 /subdir /mnt/test rw - {filesystem} source rw\n"
+    with patch.object(Path, "open", return_value=io.StringIO(mounts)):
+        assert answer_files._is_rescue_storage(device) == allowed
+
+
+def test_reject_disk_before_opening_temporary_answer_file(tmp_path: Path) -> None:
+    args = read(tmp_path / "answers.toml", 'host.timezone = "UTC"')
+    disk = tmp_path / "mounted-disk"
+    disk.mkdir()
+    alias = tmp_path / "disk-link"
+    alias.symlink_to(disk)
+    target = alias / "saved.toml"
+    target.write_text("keep")
+    with (
+        patch.object(answer_files, "_is_rescue_storage", return_value=False) as check,
+        patch.object(answer_files, "NamedTemporaryFile", side_effect=AssertionError),
+        pytest.raises(ValueError, match="live rescue filesystem"),
+    ):
+        save_answers(args, target)
+    check.assert_called_once_with(disk.stat().st_dev)
+    assert target.read_text() == "keep"
+
+
+def test_changed_parent_symlink_cannot_redirect_save(tmp_path: Path) -> None:
+    args = read(tmp_path / "answers.toml", 'host.timezone = "UTC"')
+    rescue, disk = tmp_path / "rescue", tmp_path / "disk"
+    rescue.mkdir()
+    disk.mkdir()
+    alias = tmp_path / "save-here"
+    alias.symlink_to(rescue)
+
+    def redirect(_device: int) -> bool:
+        alias.unlink()
+        alias.symlink_to(disk)
+        return True
+
+    with patch.object(answer_files, "_is_rescue_storage", side_effect=redirect):
+        save_answers(args, alias / "saved.toml")
+    assert (rescue / "saved.toml").is_file()
+    assert not list(disk.iterdir())

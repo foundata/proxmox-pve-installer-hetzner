@@ -50,6 +50,11 @@ ISO_BY_SHA256 = {
 FIRMWARE_NAMES = {"bios": "Legacy BIOS", "uefi": "UEFI"}
 OVMF_CODE = Path("/usr/share/OVMF/OVMF_CODE_4M.fd")
 OVMF_VARS = Path("/usr/share/OVMF/OVMF_VARS_4M.fd")
+PREVIEW_TOOLS = {
+    "ssh-keygen": "openssh-client",
+    "lsblk": "util-linux",
+    "ip": "iproute2",
+}
 
 
 def target_files(
@@ -132,7 +137,7 @@ ordering = "before-network"
 """
 
 
-def prepare_rescue(*, timeout: float = 1800) -> None:
+def prepare_rescue(*packages: str, timeout: float = 1800) -> None:
     """Let a running package operation finish before cancelling preparation."""
     script = resources.files("pve_install_hetzner").joinpath("prepare-rescue.sh")
     stop_reason: str | None = None
@@ -153,7 +158,7 @@ def prepare_rescue(*, timeout: float = 1800) -> None:
         with (
             resources.as_file(script) as path,
             subprocess.Popen(
-                ["/bin/bash", path],
+                ["/bin/bash", path, *packages],
                 stdin=subprocess.DEVNULL,
                 stdout=sys.stderr,
                 start_new_session=True,
@@ -190,30 +195,56 @@ def prepare_rescue(*, timeout: float = 1800) -> None:
         raise ValueError(f"rescue preparation stopped ({stop_reason})")
 
 
-def missing_dependencies(layout: str, firmware: str) -> list[str]:
-    """Report native tools needed for the selected installation and verification."""
-    tools = [
-        "proxmox-auto-install-assistant",
-        "xorriso",
-        "qemu-system-x86_64",
-        "mtype",
-        "mcopy",
-        "mdir",
-        "sfdisk",
-        "blkid",
-    ]
+def installation_tools(layout: str, firmware: str, *, download: bool) -> dict[str, str]:
+    """Map required installation and boot verification tools to Debian packages."""
+    tools = {
+        "proxmox-auto-install-assistant": "proxmox-auto-install-assistant",
+        "xorriso": "xorriso",
+        "qemu-system-x86_64": "qemu-system-x86",
+        "sfdisk": "fdisk",
+    }
+    if download:
+        tools["curl"] = "curl"
     if layout in ("ext4", "xfs"):
-        tools.append("grub-fstest")
-    missing = [tool for tool in tools if not shutil.which(tool)]
+        tools["grub-fstest"] = "grub-common"
+    else:
+        tools.update(blkid="util-linux", mtype="mtools", mcopy="mtools", mdir="mtools")
     if firmware == "uefi":
-        missing.extend(
-            str(image)
-            for image in (OVMF_CODE, OVMF_VARS)
-            if not image.is_file()
-            or not os.access(image, os.R_OK)
-            or not image.stat().st_size
+        tools.update(
+            {str(OVMF_CODE): "ovmf", str(OVMF_VARS): "ovmf", "mtype": "mtools"}
         )
+    return tools
+
+
+def missing_dependencies(tools: dict[str, str]) -> list[str]:
+    missing = []
+    for tool in tools:
+        if tool.startswith("/"):
+            image = Path(tool)
+            if not (
+                image.is_file() and os.access(image, os.R_OK) and image.stat().st_size
+            ):
+                missing.append(tool)
+        elif not shutil.which(tool):
+            missing.append(tool)
     return missing
+
+
+def ensure_rescue_tools(tools: dict[str, str]) -> None:
+    """Install missing packages once, including when two rescue sessions need them."""
+    if not missing_dependencies(tools):
+        return
+    with open("/run/lock/pve-rescue-packages.lock", "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        missing = missing_dependencies(tools)
+        if missing:
+            packages = sorted({tools[tool] for tool in missing})
+            terminal.phase(
+                f"Installing packages in the live rescue system: {', '.join(packages)}"
+            )
+            prepare_rescue(*packages)
+            if remaining := missing_dependencies(tools):
+                raise ValueError(f"rescue tools still missing: {', '.join(remaining)}")
 
 
 def check_workspace(free: int, iso_bytes: int, *, download: bool) -> None:
@@ -494,7 +525,6 @@ def argument_parser() -> argparse.ArgumentParser:
         version=f"%(prog)s {version('pve-install-hetzner')}",
     )
     commands = p.add_subparsers(dest="action", required=True)
-    commands.add_parser("prepare", help="install the native tools in rescue")
     options = argparse.ArgumentParser(add_help=False)
     options.add_argument(
         "--answer-file",
@@ -528,7 +558,7 @@ def argument_parser() -> argparse.ArgumentParser:
 def review_action(action: str, network: NetworkPlan) -> str:
     preview = action == "plan"
     rows = (
-        [terminal.Row("finish", "Finish read-only preview")]
+        [terminal.Row("finish", "Finish preview")]
         if preview
         else [terminal.Row("cancel", "Cancel")]
     )
@@ -654,12 +684,6 @@ def main() -> None:
         or not Path("/dev/kvm").is_char_device()
     ):
         p.error("requires root in amd64 Hetzner Debian 13 rescue with KVM enabled")
-    if args.action == "prepare":
-        terminal.phase("Preparing native rescue tools")
-        prepare_rescue()
-        terminal.phase("Prepared native rescue tools")
-        return
-
     load_answers(args)
     unattended = getattr(args, "unattended", False)
     interactive = sys.stdin.isatty() and not unattended
@@ -676,6 +700,7 @@ def main() -> None:
     supplied_key = bool(args.ssh_key or args.ssh_public_key)
     if guided:
         terminal.welcome(preview=args.action == "plan")
+    ensure_rescue_tools(PREVIEW_TOOLS)
     complete_options(
         args,
         interactive=interactive,
@@ -716,9 +741,10 @@ def main() -> None:
                 break
             action = "settings"
 
+    tools = installation_tools(args.layout, target, download=args.iso is None)
     if args.action == "plan":
-        if missing := missing_dependencies(args.layout, target):
-            print("Native tools to prepare: " + ", ".join(missing))
+        if missing := missing_dependencies(tools):
+            print("Install will add missing tools to rescue: " + ", ".join(missing))
         print(
             "Install verifies the source ISO and available workspace before using the disks."
         )
@@ -729,12 +755,10 @@ def main() -> None:
         return
     with open("/run/lock/pve-rescue-install.lock", "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not args.root_password_hash_file:
+            ensure_rescue_tools({"openssl": "openssl"})
         hashed = password_hash(args)
-        if missing := missing_dependencies(args.layout, target):
-            terminal.phase(f"Preparing rescue tools: {', '.join(missing)}")
-            prepare_rescue()
-            if missing := missing_dependencies(args.layout, target):
-                raise ValueError(f"native preparation incomplete: {', '.join(missing)}")
+        ensure_rescue_tools(tools)
         install(args, disks, network, files, key, hashed, target)
         terminal.phase("Checking installed boot files")
         verify_installation(args.layout, [path for path, _ in disks], target)

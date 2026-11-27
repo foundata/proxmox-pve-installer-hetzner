@@ -38,7 +38,7 @@ and the project adheres to
 - Preview disk health and physical network ports before installation.
 - Use `--unattended` with explicit disks and a root password or password hash
   supplied through a file or pipe.
-- Let `install` prepare missing native tools or run `prepare` separately. Use
+- Install missing tools in live rescue as needed for `plan` and `install`. Use
   `access.ssh-public-key` to supply a public key directly.
 
 ### Fixed

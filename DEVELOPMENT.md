@@ -34,8 +34,8 @@ To report an issue or submit a change, see [CONTRIBUTING.md](./CONTRIBUTING.md).
   `uv python install 3.12 3.13 3.14`.
 - For an installation test, use an expendable Hetzner server that meets the
   [rescue requirements](./README.md#installation). The guide uses prompt_toolkit
-  for keyboard input. The installer prepares the native rescue dependencies
-  automatically. Use `prepare` to install them separately.
+  for keyboard input. Both commands install their missing dependencies in the
+  live rescue system.
 
 ## Getting started<a id="getting-started"></a><a id="work-from-a-checkout"></a>
 
@@ -127,9 +127,9 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS=/root/rescue-wheels PIPX_BIN_DIR=/usr/local/bin \
 pve-install-hetzner --version
 ```
 
-Run `pve-install-hetzner plan` to exercise the menus up to the read-only
-review. The [release check](#releases) verifies the packaged resources and
-installs the built wheel offline with both pipx and uv.
+Run `pve-install-hetzner plan` to exercise the menus and review the disk and
+network configuration. The [release check](#releases) verifies the packaged
+resources and installs the built wheel offline with both pipx and uv.
 
 ### Test disk boots in a VM<a id="vm-boot"></a>
 

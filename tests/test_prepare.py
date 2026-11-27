@@ -32,7 +32,7 @@ def test_prepare_owns_its_active_package_worker(
     tmp_path: Path, stop: signal.Signals | str
 ) -> None:
     # Keep the packaged Bash signal setup and actual update/install commands.
-    # Skip host detection, downloading a key and editing the rescue APT sources.
+    # Skip host detection. A Debian-only dependency must use the existing sources.
     source = (
         resources.files("pve_install_hetzner").joinpath("prepare-rescue.sh").read_text()
     )
@@ -43,6 +43,7 @@ def test_prepare_owns_its_active_package_worker(
     fake_apt.write_text("""#!/bin/bash
 set -eu
 if [[ " $* " == *" install "* ]]; then
+    [[ ${!#} == openssh-client ]]
     : > next-phase
     exit 0
 fi
@@ -65,7 +66,7 @@ import sys
 from unittest.mock import patch
 from pve_install_hetzner import cli
 with patch.object(cli.resources, 'files', return_value=Path.cwd()), \\
-     patch.object(cli, 'main', lambda: cli.prepare_rescue(timeout=float(sys.argv[1]))):
+     patch.object(cli, 'main', lambda: cli.prepare_rescue('openssh-client', timeout=float(sys.argv[1]))):
     cli.entry_point()
 """
     log = tmp_path / "cli.log"

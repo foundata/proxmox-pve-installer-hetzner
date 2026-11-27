@@ -101,7 +101,9 @@ class FirmwareCliTest(unittest.TestCase):
                     "detect_rescue_firmware": self.detect,
                     "install": self.install,
                     "verify_installation": self.pin,
-                    "open": lambda *_, **_kwargs: (directory / "lock").open("a"),
+                    "open": lambda path, *_, **_kwargs: (
+                        directory / Path(path).name
+                    ).open("a"),
                 },
             )
         )
@@ -117,7 +119,13 @@ class FirmwareCliTest(unittest.TestCase):
         self.enterContext(patch.object(Path, "is_dir", return_value=True))
         self.addCleanup(os.umask, os.umask(0o077))
 
-    def cli(self, action: str, *answers: str, save_to: Path | None = None) -> str:
+    def cli(
+        self,
+        action: str,
+        *answers: str,
+        save_to: Path | None = None,
+        unattended: bool = True,
+    ) -> str:
         lines = [
             'host.fqdn = "pve.example.net"',
             'host.email = "ops@example.net"',
@@ -126,9 +134,10 @@ class FirmwareCliTest(unittest.TestCase):
             *answers,
         ]
         argv = ["pve-install-hetzner", action, "--answer-file", str(self.answer_path)]
-        if action == "install":
+        if action == "install" and unattended:
             argv.append("--unattended")
-            lines.append('access.root-password-file = "-"')
+            if not any(line.startswith("access.root-password-") for line in answers):
+                lines.append('access.root-password-file = "-"')
         if save_to:
             argv.extend(["--save-answer-file", str(save_to)])
         self.answer_path.write_text("\n".join(lines), encoding="utf-8")
@@ -306,7 +315,6 @@ class FirmwareCliTest(unittest.TestCase):
     def test_credential_validation_precedes_native_preparation(self) -> None:
         self.detect.return_value = ("bios", "Not observable from legacy BIOS")
         with (
-            patch.object(installer, "missing_dependencies", return_value=["xorriso"]),
             patch.object(
                 installer, "password_hash", side_effect=ValueError("missing password")
             ),
@@ -317,17 +325,78 @@ class FirmwareCliTest(unittest.TestCase):
         prepare.assert_not_called()
         self.install.assert_not_called()
 
-    def test_install_prepares_native_tools_only_when_missing(self) -> None:
+    def test_install_adds_only_missing_packages_for_each_stage(self) -> None:
         self.detect.return_value = ("bios", "Not observable from legacy BIOS")
+        absent: set[str] = set()
+
+        def missing(tools: dict[str, str]) -> list[str]:
+            return [tool for tool, package in tools.items() if package in absent]
+
+        def installed(*packages: str) -> None:
+            absent.difference_update(packages)
+
+        for guided in (False, True):
+            with self.subTest(guided=guided):
+                absent.update(("openssh-client", "mtools", "openssl"))
+                with (
+                    patch.object(
+                        installer, "missing_dependencies", side_effect=missing
+                    ),
+                    patch.object(
+                        installer, "prepare_rescue", side_effect=installed
+                    ) as prepare,
+                    patch.object(sys.stdin, "isatty", return_value=guided),
+                    patch("builtins.input", side_effect=["finish"]),
+                ):
+                    answers = (
+                        ['access.root-password-hash-file = "root.hash"']
+                        if guided
+                        else []
+                    )
+                    self.cli("install", *answers, unattended=not guided)
+                expected = (
+                    [("openssh-client",), ("mtools",)]
+                    if guided
+                    else [("openssh-client",), ("openssl",), ("mtools",)]
+                )
+                self.assertEqual([c.args for c in prepare.call_args_list], expected)
+                self.install.assert_called_once()
+                self.install.reset_mock()
+
+    def test_plan_adds_missing_preview_tools_only(self) -> None:
+        self.detect.return_value = ("bios", "unknown")
+        output = self.answer_path.with_name("saved.toml")
         with (
             patch.object(
-                installer, "missing_dependencies", side_effect=[["mcopy"], []]
+                installer,
+                "missing_dependencies",
+                side_effect=[["ip", "lsblk"], ["ip", "lsblk"], [], ["xorriso"]],
             ),
             patch.object(installer, "prepare_rescue") as prepare,
+            patch.object(installer, "password_hash", side_effect=AssertionError),
         ):
-            self.cli("install")
-        prepare.assert_called_once_with()
-        self.install.assert_called_once()
+            result = self.cli("plan", save_to=output)
+        prepare.assert_called_once_with("iproute2", "util-linux")
+        self.assertIn("Install will add missing tools to rescue: xorriso", result)
+        self.assertTrue(output.is_file())
+        self.install.assert_not_called()
+
+    def test_unavailable_preview_tool_stops_before_review_or_save(self) -> None:
+        output = self.answer_path.with_name("saved.toml")
+        with (
+            patch.object(
+                installer, "missing_dependencies", return_value=["ssh-keygen"]
+            ),
+            patch.object(installer, "prepare_rescue") as prepare,
+            patch.object(installer, "complete_options", side_effect=AssertionError),
+            self.assertRaisesRegex(
+                ValueError, "rescue tools still missing: ssh-keygen"
+            ),
+        ):
+            self.cli("plan", save_to=output)
+        prepare.assert_called_once_with("openssh-client")
+        self.assertFalse(output.exists())
+        self.install.assert_not_called()
 
     def test_unknown_state_is_reported(self) -> None:
         self.detect.return_value = ("uefi", "unknown")
@@ -347,7 +416,12 @@ class FirmwarePreflightTest(unittest.TestCase):
         for missing in (code, variables):
             with self.subTest(missing=missing):
                 self.assertIn(
-                    str(missing), installer.missing_dependencies("zfs-mirror", "uefi")
+                    str(missing),
+                    installer.missing_dependencies(
+                        installer.installation_tools(
+                            "zfs-mirror", "uefi", download=False
+                        )
+                    ),
                 )
                 missing.write_bytes(b"firmware")
 

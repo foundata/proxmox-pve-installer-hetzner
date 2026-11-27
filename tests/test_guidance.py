@@ -279,14 +279,12 @@ def test_missing_key_tool_stops_guide_after_one_prompt(
     ):
         guide(args)
     assert prompt.call_count == 2
-    assert "ssh-keygen" in str(error.value) and "pve-install-hetzner prepare" in str(
-        error.value
-    )
+    assert "ssh-keygen" in str(error.value) and "openssh-client" in str(error.value)
     captured = capsys.readouterr()
     assert KEY not in str(error.value) + captured.out + captured.err
 
 
-def test_missing_openssl_reports_prepare_and_preserves_hash_workflow(
+def test_missing_openssl_preserves_hash_workflow(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
@@ -296,9 +294,7 @@ def test_missing_openssl_reports_prepare_and_preserves_hash_workflow(
         pytest.raises(FileNotFoundError) as error,
     ):
         guidance.password_hash(settings(unattended=True, root_password_file=Path("-")))
-    assert "openssl" in str(error.value) and "pve-install-hetzner prepare" in str(
-        error.value
-    )
+    assert "openssl" in str(error.value)
     assert "access.root-password-hash-file" in str(error.value)
     with patch("sys.stdin", io.StringIO(HASH)):
         assert (
@@ -365,7 +361,8 @@ def test_plain_prompt_separates_question_input_and_next_message(
     def enter(_prompt: str) -> str:
         assert capsys.readouterr().err.endswith(
             "(developed by foundata)\n"
-            "Preview the installation settings. This command is read-only.\n\n\n"
+            "Preview the installation settings. Missing tools may be installed in rescue. "
+            "The server's disks are only inspected.\n\n\n"
             "? Guest IPv4 subnet [10.20.0.0/24]\n"
         )
         return ""

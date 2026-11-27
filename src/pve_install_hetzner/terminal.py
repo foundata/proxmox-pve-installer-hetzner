@@ -100,7 +100,8 @@ def welcome(*, preview: bool) -> None:
         f"Welcome to {name} v{version('pve-install-hetzner')} (developed by {author})"
     )
     tell(
-        "Preview the installation settings. This command is read-only."
+        "Preview the installation settings. Missing tools may be installed in rescue. "
+        "The server's disks are only inspected."
         if preview
         else "Review the installation plan before you authorize erasing any disks."
     )

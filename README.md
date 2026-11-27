@@ -198,10 +198,11 @@ lets you edit supplied values during review.
 pve-install-hetzner plan --answer-file fleet.toml --save-answer-file pve01.toml
 ```
 
-Check disk serial numbers, firmware, MAC addresses and routes. A plan leaves
-the installation disks untouched and never reads the root credential. The
-saved file contains the reviewed settings and any credential references.
-Install from the reviewed node file when ready.
+Check disk serial numbers, firmware, MAC addresses and routes. `plan` installs
+any missing preview tools in the live rescue system and only inspects the
+server's disks. Save the answer file in rescue, for example under `/root`.
+It contains the reviewed settings and any credential references. Only
+`install` reads the root credential. Install from the reviewed file when ready.
 
 ```sh
 pve-install-hetzner install --answer-file pve01.toml
@@ -241,12 +242,11 @@ pve-install-hetzner install --answer-file pve01.toml --unattended
 
 An unattended installation leaves the machine in rescue until you reboot it.
 
-Use `prepare` to install the native tools separately if
-you want them ready in advance. Key validation needs `ssh-keygen`, and
-hashing a plaintext root password needs `openssl`. If either is missing, run
-`pve-install-hetzner prepare` in rescue and retry. If preparation is
-interrupted or reaches its 30-minute limit, the current package operation
-finishes before the installer exits.
+Both commands install missing Debian packages for SSH key validation and
+hardware discovery. After review, `install` adds the tools needed for the
+selected installation and boot checks. It uses OpenSSL for a plaintext root
+password. If package setup is interrupted or reaches its 30-minute limit, the
+active package operation finishes before the installer exits.
 
 ## Storage layouts<a id="storage"></a>
 
@@ -349,7 +349,8 @@ gained the interface-name pinning feature this tool requires in 9.1-1.
 
 To use local amd64 installation media, set `iso` to its path in
 `[installation]`. Both commands verify the local file by SHA-256
-before preparing native tools or writing to disks. You can rename the ISO.
+before preparing the installation media or writing to disks. You can rename
+the ISO.
 
 The earlier standalone installer was tested with Proxmox VE 8.2-1 in Debian 12
 rescue VMs.

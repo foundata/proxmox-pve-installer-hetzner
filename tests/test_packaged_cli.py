@@ -27,23 +27,13 @@ def test_single_console_script() -> None:
     ] == ["pve-install-hetzner"]
 
 
-def test_prepare_uses_packaged_script(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["pve-install-hetzner", "prepare"])
-    with (
-        patch("os.geteuid", return_value=0),
-        patch("platform.machine", return_value="x86_64"),
-        patch(
-            "platform.freedesktop_os_release",
-            return_value={"VERSION_CODENAME": "trixie"},
-        ),
-        patch.object(Path, "is_char_device", return_value=True),
-        patch.object(Path, "is_dir", return_value=True),
-        patch.object(subprocess, "Popen") as spawn,
-    ):
+def test_package_setup_uses_packaged_script() -> None:
+    with patch.object(subprocess, "Popen") as spawn:
         spawn.return_value.__enter__.return_value.returncode = 0
-        cli.main()
+        cli.prepare_rescue("openssh-client", "iproute2")
         (command,) = spawn.call_args.args
         assert command[0] == "/bin/bash"
+        assert command[2:] == ["openssh-client", "iproute2"]
         assert (
             command[1].read_bytes()
             == resources.files("pve_install_hetzner")
@@ -52,8 +42,17 @@ def test_prepare_uses_packaged_script(monkeypatch: pytest.MonkeyPatch) -> None:
         )
 
 
-def test_prepare_outside_rescue(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["pve-install-hetzner", "prepare"])
+def test_public_commands() -> None:
+    parser = cli.argument_parser()
+    assert "{plan,install}" in parser.format_help()
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["prepare"])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize("action", ["plan", "install"])
+def test_outside_rescue(monkeypatch: pytest.MonkeyPatch, action: str) -> None:
+    monkeypatch.setattr(sys, "argv", ["pve-install-hetzner", action])
     with (
         patch("os.geteuid", return_value=1000),
         patch.object(cli, "prepare_rescue") as prepare,

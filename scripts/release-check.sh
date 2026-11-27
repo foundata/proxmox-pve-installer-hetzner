@@ -46,7 +46,8 @@ uv tool install --python 3.13 --no-index --find-links "$scratch/wheelhouse" "${w
 for bin in "$PIPX_BIN_DIR" "$UV_TOOL_BIN_DIR"; do
   tool="$bin/pve-install-hetzner"
   [[ $("$tool" --version) == "pve-install-hetzner $version" ]]
-  for command in plan prepare install; do
+  [[ $("$tool" --help) == *"{plan,install}"* ]]
+  for command in plan install; do
     "$tool" "$command" --help >/dev/null
   done
 done

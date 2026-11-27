@@ -377,8 +377,7 @@ def read_public_key(args: argparse.Namespace, *, announce: bool = False) -> str:
         )
     except FileNotFoundError:
         raise FileNotFoundError(
-            "OpenSSH key validation requires ssh-keygen. "
-            "Run 'pve-install-hetzner prepare' in rescue and retry."
+            "OpenSSH key validation requires ssh-keygen from openssh-client in rescue."
         ) from None
     if result.returncode:
         raise ValueError("ssh-keygen could not read this OpenSSH public key")
@@ -576,7 +575,6 @@ def password_hash(args: argparse.Namespace) -> str:
         ).strip()
     except FileNotFoundError:
         raise FileNotFoundError(
-            "Hashing a plaintext root password requires openssl. "
-            "Run 'pve-install-hetzner prepare' in rescue and retry, "
-            "or set access.root-password-hash-file in the answer file."
+            "Hashing a plaintext root password requires openssl in rescue. "
+            "You can also set access.root-password-hash-file in the answer file."
         ) from None
