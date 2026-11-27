@@ -222,7 +222,9 @@ An unattended installation leaves the machine in rescue until you reboot it.
 Use `prepare` to install the native tools separately if
 you want them ready in advance. Key validation needs `ssh-keygen`, and
 hashing a plaintext root password needs `openssl`. If either is missing, run
-`pve-install-hetzner prepare` in rescue and retry.
+`pve-install-hetzner prepare` in rescue and retry. If preparation is
+interrupted or reaches its 30-minute limit, the current package operation
+finishes before the installer exits.
 
 ## Storage layouts<a id="storage"></a>
 
