@@ -4,10 +4,8 @@
 """Validate the selected disks and render Proxmox native storage settings."""
 
 import json
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from .cli import TargetDisk
+from .disks import TargetDisk
 
 DEFAULT_LAYOUT = "zfs-mirror"
 LAYOUTS = {
@@ -56,9 +54,7 @@ def validate_disk_count(layout: str, count: int) -> None:
             )
 
 
-def validate_layout(
-    layout: str, disks: list["TargetDisk"], target_firmware: str
-) -> None:
+def validate_layout(layout: str, disks: list[TargetDisk], target_firmware: str) -> None:
     """Check device identity, sectors and the installer's vdev size constraints."""
     validate_disk_count(layout, len(disks))
     if len({disk for disk, _ in disks}) != len(disks):

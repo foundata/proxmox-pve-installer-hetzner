@@ -17,13 +17,14 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from pve_install_hetzner import cli
+from pve_install_hetzner.disks import DiskNode, TargetDisk
 from pve_install_hetzner.hetzner_network import NetworkPlan, NetworkPort
 
 
 @dataclass
 class Installation:
     args: argparse.Namespace
-    disks: list[cli.TargetDisk]
+    disks: list[TargetDisk]
     network: NetworkPlan
     events: Mock
     vm: MagicMock
@@ -59,11 +60,11 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installatio
     disks = [
         (
             Path("/dev/sdb"),
-            cast(cli.DiskNode, {"log-sec": 512, "phy-sec": 4096, "diskseq": 10}),
+            cast(DiskNode, {"log-sec": 512, "phy-sec": 4096, "diskseq": 10}),
         ),
         (
             Path("/dev/sda"),
-            cast(cli.DiskNode, {"log-sec": 512, "phy-sec": 512, "diskseq": 20}),
+            cast(DiskNode, {"log-sec": 512, "phy-sec": 512, "diskseq": 20}),
         ),
     ]
     network = NetworkPlan(

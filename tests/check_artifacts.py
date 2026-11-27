@@ -34,6 +34,7 @@ def check_artifacts(directory: Path) -> None:
             "__init__.py",
             "answer_files.py",
             "cli.py",
+            "disks.py",
             "first_boot.py",
             "guidance.py",
             "health.py",

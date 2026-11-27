@@ -9,7 +9,7 @@ from typing import cast
 import pytest
 
 from pve_install_hetzner import first_boot, pve_boot
-from pve_install_hetzner.cli import DiskNode, TargetDisk
+from pve_install_hetzner.disks import DiskNode, TargetDisk
 from pve_install_hetzner.storage import disk_setup, validate_disk_count, validate_layout
 
 

@@ -19,9 +19,9 @@ from importlib import resources
 from importlib.metadata import version
 from pathlib import Path
 from types import FrameType
-from typing import NotRequired, TypedDict
 
 from .answer_files import load_answers, save_answers
+from .disks import GIB, TargetDisk, disk_inventory, target_disks
 from .guidance import (
     complete_options,
     confirm_continue,
@@ -42,91 +42,9 @@ ISO_BY_SHA256 = {
     "4e88fe416df9b527624a175f24c9aa07c714d3332afb1ee3dbf3879573ef2c6c": "proxmox-ve_9.2-1.iso",
     "cc4fc97b9ac3a5712ad5b665195753571923a18e11f5c2ebb113fdc29a50bd36": "proxmox-ve_9.3-1.iso",
 }
-GIB = 1024**3
 FIRMWARE_NAMES = {"bios": "Legacy BIOS", "uefi": "UEFI"}
 OVMF_CODE = Path("/usr/share/OVMF/OVMF_CODE_4M.fd")
 OVMF_VARS = Path("/usr/share/OVMF/OVMF_VARS_4M.fd")
-
-
-# Column names and units come from lsblk -bJ.
-DiskNode = TypedDict(
-    "DiskNode",
-    {
-        "name": str,
-        "type": str,
-        "size": int,
-        "ro": bool,
-        "model": str | None,
-        "serial": str | None,
-        "wwn": str | None,
-        "diskseq": int,
-        "log-sec": int,
-        "phy-sec": int,
-        "mountpoints": list[str | None],
-        "children": NotRequired[list["DiskNode"]],
-    },
-)
-type TargetDisk = tuple[Path, DiskNode]
-
-
-def output(*args: str | Path) -> str:
-    """Return the stripped text output of an inventory command."""
-    return subprocess.check_output(args, text=True, timeout=30).strip()
-
-
-def inspect_disk(arg: str) -> TargetDisk:
-    """Resolve a disk identifier and reject occupied or unsuitable devices."""
-    disk = Path(arg).resolve(strict=True)
-    if not disk.is_block_device() or not re.fullmatch(
-        r"/dev/[a-zA-Z0-9_-]+", str(disk)
-    ):
-        raise ValueError(f"{disk} must be a whole block device")
-    columns = "NAME,TYPE,SIZE,RO,MODEL,SERIAL,WWN,LOG-SEC,PHY-SEC,MOUNTPOINTS"
-    tree = json.loads(output("lsblk", "-bJ", "-o", columns, disk))
-    nodes: list[DiskNode] = tree["blockdevices"]
-    (node,) = nodes
-    if node["type"] != "disk" or node["ro"] or node["size"] < 16 * GIB:
-        raise ValueError(f"{disk} must be a writable whole disk of at least 16 GiB")
-    for part in [node, *node.get("children", [])]:
-        holders = Path("/sys/class/block") / part["name"] / "holders"
-        if (
-            any(part["mountpoints"] or [])
-            or any(holders.iterdir())
-            or part["type"] not in ("disk", "part")
-        ):
-            raise ValueError(f"{disk} has a mounted or active device: {part['name']}")
-    # Linux rejects exclusive opens for mounted partitions, swap and other
-    # block-layer claims, including mounts hidden in other namespaces.
-    os.close(os.open(disk, os.O_RDONLY | os.O_EXCL))
-    node["diskseq"] = int(
-        (Path("/sys/class/block") / disk.name / "diskseq").read_text()
-    )
-    return disk, node
-
-
-def target_disks(args: list[str]) -> list[TargetDisk]:
-    """Resolve every choice afresh, including symlinks under /dev/disk/by-id."""
-    return [inspect_disk(arg) for arg in args]
-
-
-def disk_inventory() -> list[tuple[str, str]]:
-    """List whole disks for manual selection, preferring persistent identifiers."""
-    aliases: dict[Path, Path] = {}
-    for alias in sorted(Path("/dev/disk/by-id").glob("*")):
-        aliases.setdefault(alias.resolve(), alias)
-    nodes = json.loads(output("lsblk", "-bdJ", "-o", "NAME,TYPE,SIZE,MODEL,SERIAL,RO"))
-    choices = []
-    for node in nodes["blockdevices"]:
-        if node["type"] != "disk" or node["ro"]:
-            continue
-        path = Path("/dev") / node["name"]
-        choices.append(
-            (
-                str(aliases.get(path, path)),
-                f"{path}  {node['model'] or '?'}  serial {node['serial'] or '?'}  {node['size'] / GIB:.1f} GiB",
-            )
-        )
-    return choices
 
 
 def target_files(

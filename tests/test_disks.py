@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from pve_install_hetzner import cli
+from pve_install_hetzner import cli, disks
 
 
 @pytest.fixture
@@ -46,9 +46,9 @@ def rescue_disk(
         assert args[0] == "lsblk" and args[-1] == Path("/dev/null")
         return json.dumps({"blockdevices": [node]})
 
-    monkeypatch.setattr(cli, "output", lsblk)
+    monkeypatch.setattr(disks, "output", lsblk)
     monkeypatch.setattr(
-        cli, "Path", lambda p: sysfs if p == "/sys/class/block" else Path(p)
+        disks, "Path", lambda p: sysfs if p == "/sys/class/block" else Path(p)
     )
     monkeypatch.setattr(Path, "is_block_device", lambda p: p == Path("/dev/null"))
     return alias, node
@@ -62,7 +62,7 @@ def test_stable_id_is_opened_exclusively_and_retains_identity(
         patch("os.open", wraps=os.open) as opened,
         patch("os.close", wraps=os.close) as closed,
     ):
-        path, identity = cli.inspect_disk(str(alias))
+        path, identity = disks.inspect_disk(str(alias))
     assert path == Path("/dev/null")
     opened.assert_called_once_with(path, os.O_RDONLY | os.O_EXCL)
     closed.assert_called_once()
@@ -79,7 +79,7 @@ def test_only_writable_whole_disks_of_minimum_size_are_eligible(
     alias, node = rescue_disk
     node.update(change)
     with pytest.raises(ValueError, match="writable whole disk of at least 16 GiB"):
-        cli.inspect_disk(str(alias))
+        disks.inspect_disk(str(alias))
 
 
 @pytest.mark.parametrize(
@@ -97,7 +97,7 @@ def test_mounted_and_claimed_devices_are_rejected(
         owner = "null1" if busy == "held child" else "null"
         (tmp_path / "sys-block" / owner / "holders" / "dm-0").touch()
     with pytest.raises(ValueError, match="mounted or active device"):
-        cli.inspect_disk(str(alias))
+        disks.inspect_disk(str(alias))
 
 
 def test_busy_exclusive_open_rejects_an_apparently_unused_disk(
@@ -108,7 +108,7 @@ def test_busy_exclusive_open_rejects_an_apparently_unused_disk(
         patch("os.open", side_effect=OSError(errno.EBUSY, "Device busy")),
         pytest.raises(OSError) as exc,
     ):
-        cli.inspect_disk(str(alias))
+        disks.inspect_disk(str(alias))
     assert exc.value.errno == errno.EBUSY
 
 
@@ -117,7 +117,7 @@ def test_new_sequence_behind_unchanged_alias_invalidates_selection(
 ) -> None:
     alias, _ = rescue_disk
     args = argparse.Namespace(disk=[str(alias)])
-    reviewed = cli.target_disks(args.disk)
+    reviewed = disks.target_disks(args.disk)
     (tmp_path / "sys-block/null/diskseq").write_text("78\n", encoding="ascii")
     with pytest.raises(ValueError, match="disk inventory changed"):
         cli.verify_selection(args, reviewed, Mock())

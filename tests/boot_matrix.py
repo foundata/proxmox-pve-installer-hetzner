@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from pve_install_hetzner import cli, pve_boot
 from pve_install_hetzner import hetzner_network as net
+from pve_install_hetzner.disks import GIB, DiskNode, TargetDisk
 from pve_install_hetzner.storage import (
     validate_disk_count,
     validate_layout,
@@ -76,14 +77,14 @@ def virtual_network(work: Path, uplink_name: str) -> net.NetworkPlan:
         )
 
 
-def create_disks(work: Path, count: int, sector_size: int) -> list[cli.TargetDisk]:
+def create_disks(work: Path, count: int, sector_size: int) -> list[TargetDisk]:
     """Allocate fresh sparse images in a private directory created by this test."""
     disks = []
     for index in range(count):
         disk = work / f"disk{index}.raw"
         with disk.open("xb") as new:
-            new.truncate(20 * cli.GIB)
-        node: cli.DiskNode = {
+            new.truncate(20 * GIB)
+        node: DiskNode = {
             "name": virtio_disk_name(index),
             "type": "disk",
             "size": disk.stat().st_size,
@@ -259,7 +260,7 @@ def run_case(
         paths = [disk for disk, _ in disks]
         identities = [disk.stat() for disk in paths]
 
-        def image_targets(requested: list[str]) -> list[cli.TargetDisk]:
+        def image_targets(requested: list[str]) -> list[TargetDisk]:
             if requested != [str(disk) for disk in paths] or not all(
                 disk.is_file()
                 and not disk.is_symlink()

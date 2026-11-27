@@ -16,6 +16,7 @@ import pytest
 
 from pve_install_hetzner import cli
 from pve_install_hetzner.answer_files import load_answers
+from pve_install_hetzner.disks import GIB, TargetDisk
 from pve_install_hetzner.guidance import read_public_key
 
 
@@ -102,10 +103,10 @@ def test_key_file_and_inline_key(tmp_path: Path) -> None:
 
 
 def test_workspace_accounts_for_download() -> None:
-    cli.check_workspace(3 * cli.GIB, cli.GIB, download=False)
+    cli.check_workspace(3 * GIB, GIB, download=False)
     with pytest.raises(ValueError, match="workspace"):
-        cli.check_workspace(3 * cli.GIB, cli.GIB, download=True)
-    cli.check_workspace(4 * cli.GIB, cli.GIB, download=True)
+        cli.check_workspace(3 * GIB, GIB, download=True)
+    cli.check_workspace(4 * GIB, GIB, download=True)
 
 
 def test_media_capabilities_follow_digest(
@@ -140,7 +141,7 @@ def test_identity_change_stops_before_disk_write() -> None:
         uplink_name="nic0",
         pin_nic=[],
     )
-    original: list[cli.TargetDisk] = []
+    original: list[TargetDisk] = []
     network = Mock()
     with (
         patch.object(cli, "target_disks", return_value=[(Path("/dev/changed"), {})]),
