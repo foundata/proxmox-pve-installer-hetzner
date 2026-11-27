@@ -48,18 +48,19 @@ file before installing. Storage defaults to a ZFS mirror.
 
 ## Features<a id="features"></a>
 
-- Run the official Proxmox VE ISO under KVM with only the selected disks passed
-  through. The rescue SSH session stays available until you reboot.
+- **Use the official Proxmox VE ISO** under KVM with only the selected disks
+  passed through.
+- **Configure the public uplink, private guest network, package sources and
+  management access before networking starts** on the first physical boot.
+- **Support for many disk layouts**.
 - Choose BIOS or UEFI for the disks independently of how rescue booted. With
   ZFS, each disk's boot entries select the new pool by GUID, so another drive
   can hold a pool with the same name.
-- Configure the public uplink, private guest network, package sources and
-  management access before networking starts on the first physical boot.
 
 ## Installation<a id="installation"></a>
 
-The CLI runs as root in Hetzner's Debian 13 rescue system. Before rebooting,
-check that the server meets these requirements.
+The CLI runs as root in Hetzner's rescue system (Debian 13 (Trixie) or newer).
+Before rebooting, check that the server meets these requirements.
 
 - **Host and network.** Use an x86-64 server with KVM enabled, a physical
   public uplink and a primary IPv4 address. Additional physical NICs can be
@@ -100,30 +101,36 @@ terminal. If the connection is unreliable, run it inside `tmux`.
 pve-install-hetzner
 ```
 
-1. Enter the node's fully qualified hostname, notification email and OpenSSH
-   public key (paste it or enter the path to its public key file in rescue).
-   Review the defaults for storage, firmware, networking and package sources.
-   Press Enter to accept them, or type the option name to edit a value. If
-   network settings conflict, the guide identifies which options you can edit
-   and keeps the rest of your answers.
+1. Enter the node's fully qualified hostname and notification email. For root
+   SSH access to the installed host, paste one public key from your workstation
+   (for example, the line printed by `cat ~/.ssh/id_ed25519.pub`) or choose
+   its public key file in rescue. Check the displayed SHA-256 fingerprint.
 
-2. Select whole disks from the numbered inventory. Check the models, serial
-   numbers and capacities, then enter their numbers in the intended order. The
-   default mirror needs at least two disks. The guide leaves every disk
-   unselected until you choose it.
+2. Review the grouped settings. Use ↑/↓ to highlight a setting such as
+   **Guest IPv4 subnet**, then Enter to edit it. For **Timezone**, Enter keeps
+   the current zone (initially `UTC`). Type `Europe/Berlin` directly, search for
+   `Berlin`, or enter `?` to browse the list. Choose
+   **Continue with these settings** when ready. At the disk list, use Space to
+   select disks in the intended order. Space again removes a disk. Check their
+   models, serials and capacities, then press Enter to review. On a basic
+   terminal, enter menu numbers and specify disk order with spaces or commas,
+   for example `2 1`.
 
-3. Review the plan. Check the selected disks and their SMART or NVMe health
-   reports, the disk boot mode, the uplink's MAC address and the guest bridge.
+3. Check disk health, mirror pairs for RAID10, the disk boot mode, management
+   addresses and guest routing. Choose **Show /etc/network/interfaces** for
+   the full configuration. Use **Edit settings** or **Change disks** to revise
+   the plan.
    Compare drive warnings with the individual drive logs. Some controllers
    cannot report health for their member drives. A blocked plan exits before
    installation. For a Secure Boot warning, [check the firmware](#firmware)
    and restart rescue after adjusting it.
 
-4. Choose whether to continue (Enter cancels). Set the root password for the
-   Proxmox web login. The installer prepares any missing native tools, verifies
-   the ISO and asks you to type the displayed `ERASE` phrase with the selected
-   disk paths. **Confirming authorizes overwriting the selected disks.** Follow
-   the installation in the serial log under `/root/pve-console-*.log`.
+4. Choose **Continue installation** when ready. Enter on **Cancel** exits. Set
+   the root password for the Proxmox VE web UI. The installer prepares any
+   missing native tools, verifies the ISO and asks you to type the displayed
+   `ERASE` phrase with the selected disk paths.
+   **Confirming authorizes overwriting the selected disks.** Follow the
+   installation in the serial log under `/root/pve-console-*.log`.
 
 5. When the installer reports success, reboot with `systemctl reboot` and
    select an installation disk in the firmware mode it printed. Rescue and

@@ -33,8 +33,8 @@ To report an issue or submit a change, see [CONTRIBUTING.md](./CONTRIBUTING.md).
 - For the release check, also install pipx and the test interpreters with
   `uv python install 3.12 3.13 3.14`.
 - For an installation test, use an expendable Hetzner server that meets the
-  [rescue requirements](./README.md#installation). The CLI uses the Python
-  standard library. The installer prepares the native rescue dependencies
+  [rescue requirements](./README.md#installation). The guide uses prompt_toolkit
+  for keyboard input. The installer prepares the native rescue dependencies
   automatically. Use `prepare` to install them separately.
 
 ## Getting started<a id="getting-started"></a><a id="work-from-a-checkout"></a>
@@ -59,6 +59,7 @@ Tag `v1.0.0` identifies the final standalone `pve-install` script.
 | [cli.py](./src/pve_install_hetzner/cli.py)                         | Reviews the plan, confirms disk erasure and runs the ISO installer. |
 | [answer_files.py](./src/pve_install_hetzner/answer_files.py)       | Reads the TOML settings used to plan and install a node. |
 | [guidance.py](./src/pve_install_hetzner/guidance.py)               | Collects terminal settings, reviews supplied answers and reads root credentials. |
+| [terminal.py](./src/pve_install_hetzner/terminal.py)               | Renders keyboard menus, numbered prompts and status messages. |
 | [disks.py](./src/pve_install_hetzner/disks.py)                     | Discovers whole disks and checks their identity and availability. |
 | [storage.py](./src/pve_install_hetzner/storage.py)                 | Validates layout constraints and renders the storage section of the Proxmox answer file. |
 | [health.py](./src/pve_install_hetzner/health.py)                   | Reads SMART and NVMe device health for the preview. |
@@ -80,13 +81,12 @@ uv run --locked ruff format --check src tests
 uv run --locked mypy src tests
 ```
 
-For changes to either shell script, run the checks used by the release script.
+For changes to a shell script, run the checks used by the release script.
 
 ```sh
-bash -n scripts/release-check.sh
-bash -n src/pve_install_hetzner/prepare-rescue.sh
-shellcheck scripts/release-check.sh src/pve_install_hetzner/prepare-rescue.sh
-shfmt -i 2 -d scripts/release-check.sh src/pve_install_hetzner/prepare-rescue.sh
+for script in scripts/*.sh src/pve_install_hetzner/prepare-rescue.sh; do bash -n "$script"; done
+shellcheck scripts/*.sh src/pve_install_hetzner/prepare-rescue.sh
+shfmt -i 2 -d scripts/*.sh src/pve_install_hetzner/prepare-rescue.sh
 ```
 
 ## Testing<a id="testing"></a>
@@ -107,11 +107,28 @@ the prompt and timeout cleanup.
 
 ### Test a wheel<a id="wheel-tests"></a>
 
-Run `uv build` in the checkout. Use the full path to the resulting
-`dist/pve_install_hetzner-*.whl` with `pipx install` or `uv tool install`.
-Outside the checkout, run `pve-install-hetzner --version` and check that the
-installed CLI reports the package version. The [release check](#releases) also
-checks the source archive and installs the exact wheel with both tools.
+For an unpublished build, collect the installer and its locked runtime wheels
+on the workstation. Choose an empty destination name for the wheelhouse.
+
+```sh
+uv build --wheel --out-dir dist
+scripts/rescue-wheelhouse.sh dist/pve_install_hetzner-*.whl rescue-wheels
+scp -r rescue-wheels root@SERVER_IP:/root/
+```
+
+In rescue, install from the copied directory with pipx. With uv, use
+`uv tool install --no-index --find-links /root/rescue-wheels` followed by
+the path to the installer wheel.
+
+```sh
+PIP_NO_INDEX=1 PIP_FIND_LINKS=/root/rescue-wheels PIPX_BIN_DIR=/usr/local/bin \
+  pipx install /root/rescue-wheels/pve_install_hetzner-*.whl
+pve-install-hetzner --version
+```
+
+Run `pve-install-hetzner plan` to exercise the menus up to the read-only
+review. The [release check](#releases) verifies the packaged resources and
+installs the built wheel offline with both pipx and uv.
 
 ### Test disk boots in a VM<a id="vm-boot"></a>
 
@@ -265,9 +282,6 @@ there, and a PyPI token that can publish `pve-install-hetzner`.
    uv run --locked release forge release-create "${version}" --manifest "${manifest}"
    uv run --locked release verify "${manifest}"
    ```
-
-After verifying the first public `2.0.0` release, revisit TOML installation
-profiles for repeatable server configurations.
 
 ### Resume an interrupted release<a id="resume-an-interrupted-release"></a>
 

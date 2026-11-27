@@ -28,8 +28,9 @@ and the project adheres to
 ### Added
 
 - Start the terminal guide with `pve-install-hetzner`, or load a partial TOML
-  answer file. Save the reviewed settings for one server with
-  `plan --save-answer-file`.
+  answer file. Use arrow keys to edit settings and Space to select disks in
+  order. Review routing and the root SSH key fingerprint, then save the node
+  settings with `plan --save-answer-file`.
 - Choose single-disk ZFS, a mirror, a stripe, RAID10, RAIDZ-1/2/3, or a
   single-disk ext4 or XFS root on LVM. ZFS mirror remains the default.
 - Preview disk health and physical network ports before installation.
