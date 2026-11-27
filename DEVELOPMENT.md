@@ -138,6 +138,13 @@ fallback loader. To test a degraded mirror, boot a disposable VM with only one
 member attached and repeat with the other. If a second pool named `rpool` is
 present, check that the imported root pool has the intended GUID.
 
+To test first-boot recovery, have the hook query an absent pool once in a
+disposable ZFS guest. Connect over SSH, check the journal for
+`proxmox-first-boot-network-pre.service` and confirm
+`/var/lib/proxmox-first-boot/pending-first-boot-setup` still exists. Correct the
+query and restart the service. Check that the marker clears and refreshed boot
+entries select the intended pool.
+
 ### Test a rescue installation<a id="rescue-installation-test"></a>
 
 **Installation erases the selected disks.** Install the wheel on a disposable
@@ -145,7 +152,9 @@ Hetzner server and follow [From rescue to first login](./README.md#quick-start).
 Match the serial numbers and target firmware in `plan` to the intended disks.
 
 Use disposable file-backed NBD disks to test the installed CLI while the host
-stays in rescue. For an unattended install, use a complete answer file
+stays in rescue. For the erase guard, checksum the first MiB of each disk, enter
+an incorrect `ERASE` phrase during an interactive install and verify that the
+checksums stay unchanged. For an unattended install, use a complete answer file
 referencing the root credential file or pipe and pass `--unattended`.
 
 For a physical boot, select the installed disk in the firmware menu. For a ZFS
@@ -157,8 +166,10 @@ If a disk is missing from the menu, follow the
 
 ## Development workflow<a id="development-workflow"></a>
 
-Add a regression test for the behavior you change. When adding packaged files,
-update the [distribution contents check](./tests/check_artifacts.py) and
+Add a regression test for the behavior you change. Use the
+[first-boot tests](./tests/test_first_boot.py) for hook failures and retries.
+When adding packaged files, update the
+[distribution contents check](./tests/check_artifacts.py) and
 [test the wheel](#wheel-tests).
 
 Before exposing a new layout in the CLI, install and cold-boot it under both
