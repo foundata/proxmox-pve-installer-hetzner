@@ -1,0 +1,229 @@
+# SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Check rescue inventory, installed bridge membership and NIC pinning."""
+
+import json
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from pve_install_hetzner import hetzner_network as net
+
+UPLINK = "52:54:00:ab:00:01"
+SPARE = "52:54:00:ab:00:02"
+OTHER = "52:54:00:ab:00:03"
+SUBNET = "192.168.20.0/24"
+
+
+@pytest.fixture
+def rescue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[net.Link], list[net.Route], list[net.Route]]:
+    for name in ("enp1s0", "enp2s0", "enp3s0", "enp2s0vf"):
+        (tmp_path / name / "device").mkdir(parents=True)
+    (tmp_path / "enp2s0vf/device/physfn").symlink_to(tmp_path / "enp2s0/device")
+    monkeypatch.setattr(net, "SYS_CLASS_NET", tmp_path)
+    uplink: net.Link = {
+        "ifname": "enp1s0",
+        "link_type": "ether",
+        "address": UPLINK,
+        "addr_info": [
+            {
+                "local": "203.0.113.7",
+                "prefixlen": 24,
+                "family": "inet",
+                "scope": "global",
+            }
+        ],
+    }
+    links: list[net.Link] = [
+        {"ifname": "enp3s0", "link_type": "ether", "address": OTHER, "addr_info": []},
+        uplink,
+        {"ifname": "enp2s0", "link_type": "ether", "address": SPARE, "addr_info": []},
+        {"ifname": "dummy0", "link_type": "ether", "address": UPLINK, "addr_info": []},
+        {
+            "ifname": "enp2s0vf",
+            "link_type": "ether",
+            "address": UPLINK,
+            "addr_info": [],
+        },
+    ]
+    links[0]["altnames"] = ["lan3"]
+    routes4: list[net.Route] = [{"dev": "enp1s0", "gateway": "203.0.113.1"}]
+    routes6: list[net.Route] = []
+
+    def ip_output(*args: str) -> bytes:
+        records = {
+            ("address", "show"): links,
+            ("-4", "route", "show", "default"): routes4,
+            ("-6", "route", "show", "default"): routes6,
+        }
+        return json.dumps(records[args]).encode()
+
+    monkeypatch.setattr(net, "ip_output", ip_output)
+    return links, routes4, routes6
+
+
+def test_default_network(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+) -> None:
+    plan = net.network_config(SUBNET, None)
+    assert plan.uplink == net.NetworkPort("enp1s0", UPLINK, "nic0")
+    assert plan.other_ports == (
+        net.NetworkPort("enp2s0", SPARE, None),
+        net.NetworkPort("enp3s0", OTHER, None),
+    )
+    assert "bridge-ports nic0\n" in plan.interfaces
+    assert "iface nic0 inet manual\n" in plan.interfaces
+    assert "bridge-ports none\n" in plan.interfaces
+    assert plan.mac == UPLINK
+    assert plan.address == "203.0.113.7"
+    assert "via 203.0.113.1 dev vmbr0" in plan.interfaces
+    assert "192.168.20.1/24" in plan.interfaces
+    assert all(mac in plan.preview() for mac in (UPLINK, SPARE, OTHER))
+    assert "dummy0" not in plan.preview()
+    config = tomllib.loads(plan.answer_section())["network"]
+    assert config == {
+        "source": "from-dhcp",
+        "interface-name-pinning": {"enabled": True, "mapping": {UPLINK: "nic0"}},
+    }
+    assert SPARE not in " ".join(plan.qemu_args())
+
+
+def test_multiple_pins(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+) -> None:
+    plan = net.network_config(SUBNET, None, "wan0", [f"{SPARE.upper()}=nas0"])
+    assert "bridge-ports wan0\n" in plan.interfaces
+    assert "nas0" not in plan.interfaces
+    assert plan.other_ports[0] == net.NetworkPort("enp2s0", SPARE, "nas0")
+    assert tomllib.loads(plan.answer_section())["network"]["interface-name-pinning"][
+        "mapping"
+    ] == {UPLINK: "wan0", SPARE: "nas0"}
+    assert plan.qemu_args() == [
+        "-netdev",
+        "user,id=wan,restrict=on",
+        "-device",
+        f"virtio-net-pci,netdev=wan,mac={UPLINK}",
+        "-netdev",
+        "hubport,id=spare1,hubid=1",
+        "-device",
+        f"virtio-net-pci,netdev=spare1,mac={SPARE}",
+    ]
+    both = net.network_config(SUBNET, None, "wan0", [f"{OTHER}=nas1", f"{SPARE}=nas0"])
+    assert len({arg for arg in both.qemu_args() if arg.startswith("hubport,")}) == 2
+
+
+@pytest.mark.parametrize(
+    ("uplink", "pins", "error"),
+    [
+        ("a", [], "invalid installed interface name"),
+        ("a" * 16, [], "invalid installed interface name"),
+        ("0nic", [], "invalid installed interface name"),
+        ("ümlaut", [], "invalid installed interface name"),
+        ("bad-name", [], "invalid installed interface name"),
+        ("lo", [], "reserved installed interface name"),
+        ("all", [], "reserved installed interface name"),
+        ("default", [], "reserved installed interface name"),
+        ("eth0", [], "race with kernel interface enumeration"),
+        ("lan3", [], "belongs to another interface"),
+        ("vmbr2", [], "reserved installed interface name"),
+        ("bond0", [], "reserved installed interface name"),
+        ("vlan42", [], "reserved installed interface name"),
+        ("enp2s0", [], "belongs to another interface"),
+        ("dummy0", [], "belongs to another interface"),
+        ("nic0", [f"{SPARE}=enp3s0"], "belongs to another interface"),
+        ("nic0", [f"{UPLINK}=custom0"], "duplicate pin for MAC"),
+        ("nic0", [f"{SPARE}=nic0"], "duplicate installed interface name"),
+        ("nic0", [f"{SPARE}=data0", f"{SPARE.upper()}=data1"], "duplicate pin for MAC"),
+        (
+            "nic0",
+            [f"{SPARE}=data0", f"{OTHER}=data0"],
+            "duplicate installed interface name",
+        ),
+        ("nic0", ["01:01:01:01:01:01=wan0"], "invalid unicast Ethernet MAC"),
+        ("nic0", ["00:00:00:00:00:00=wan0"], "invalid unicast Ethernet MAC"),
+        ("nic0", ["52:54:00:ab:00:99=wan0"], "no physical rescue interface"),
+        ("nic0", [f"{SPARE}=foo\nbar"], "invalid installed interface name"),
+        ("nic0", ["data0"], "expected MAC=NAME"),
+    ],
+)
+def test_invalid_pin(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+    uplink: str,
+    pins: list[str],
+    error: str,
+) -> None:
+    with pytest.raises(ValueError, match=error):
+        net.network_config(SUBNET, None, uplink, pins)
+
+
+def test_plan_recheck(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+) -> None:
+    links, routes, _ = rescue
+    pins = [f"{SPARE}=storage0"]
+    original = net.network_config(SUBNET, None, "enp1s0", pins)
+    links.reverse()
+    assert original == net.network_config(SUBNET, None, "enp1s0", pins)
+    routes[0]["gateway"] = "203.0.113.2"
+    assert original != net.network_config(SUBNET, None, "enp1s0", pins)
+    links[:] = [link for link in links if link["ifname"] != "enp2s0"]
+    with pytest.raises(ValueError, match="no physical rescue interface"):
+        net.network_config(SUBNET, None, "enp1s0", pins)
+
+
+def test_ambiguous_rescue_network(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+) -> None:
+    links, routes, _ = rescue
+    routes.append(routes[0])
+    with pytest.raises(ValueError, match="one -4 default route"):
+        net.network_config(SUBNET, None)
+    routes.pop()
+    routes[0]["dev"] = "dummy0"
+    with pytest.raises(ValueError, match="physical Ethernet"):
+        net.network_config(SUBNET, None)
+    routes[0]["dev"] = "enp1s0"
+    links[0]["address"] = UPLINK
+    with pytest.raises(ValueError, match="ambiguous physical MAC"):
+        net.network_config(SUBNET, None)
+    links[0]["address"] = OTHER
+    links[1]["addr_info"].append(links[1]["addr_info"][0])
+    with pytest.raises(ValueError, match="one global IPv4"):
+        net.network_config(SUBNET, None)
+
+
+def test_permanent_mac_and_ipv6(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+) -> None:
+    links, _, routes6 = rescue
+    changed = "52:54:00:ab:00:ff"
+    links[1]["address"] = changed
+    links[1]["permaddr"] = UPLINK
+    links[1]["addr_info"].append(
+        {"local": "2001:db8::2", "prefixlen": 64, "family": "inet6", "scope": "global"}
+    )
+    routes6.append({"dev": "enp1s0", "gateway": "fe80::1"})
+    plan = net.network_config(SUBNET, "2001:db8:0:0:1000::/80")
+    assert plan.mac == UPLINK
+    assert f"hwaddress {changed}" in plan.interfaces
+    assert "gateway fe80::1" in plan.interfaces
+    assert "net.ipv6.conf.all.forwarding=1" in plan.sysctl
+
+
+def test_rescue_preferred_route_and_address(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+) -> None:
+    links, routes, _ = rescue
+    next(link for link in links if link["ifname"] == "enp1s0")["addr_info"].append(
+        {"local": "203.0.113.22", "family": "inet", "scope": "global", "prefixlen": 24}
+    )
+    routes[0]["prefsrc"] = "203.0.113.22"
+    routes.append({"dev": "enp2s0", "gateway": "203.0.113.55", "metric": 99})
+    assert net.network_config(SUBNET, None).address == "203.0.113.22"
+    del routes[0]["prefsrc"]
+    with pytest.raises(ValueError, match="one global IPv4"):
+        net.network_config(SUBNET, None)

@@ -18,8 +18,10 @@ FIELDS = {
     "installation.target-firmware": "target_firmware",
     "installation.repository": "repository",
     "installation.iso": "iso",
+    "network.uplink-name": "uplink_name",
     "network.guest-subnet": "guest_subnet",
     "network.guest-ipv6": "guest_ipv6",
+    "network.nic-pins": "pin_nic",
 }
 
 
@@ -30,6 +32,10 @@ def _text(value: object, name: str) -> str:
 
 
 def _value(name: str, value: object, directory: Path) -> str | Path | list[str]:
+    if name == "network.nic-pins":
+        if not isinstance(value, dict):
+            raise ValueError(f"{name} requires a table of MAC addresses and names")
+        return [f"{mac}={_text(nic, name)}" for mac, nic in value.items()]
     if name == "storage.disks":
         if not isinstance(value, list) or not value:
             raise ValueError(f"{name} requires a nonempty array of strings")

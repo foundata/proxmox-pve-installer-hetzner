@@ -7,8 +7,12 @@ import ipaddress
 import json
 import re
 import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
+
+SYS_CLASS_NET = Path("/sys/class/net")
 
 
 class Route(TypedDict):
@@ -16,6 +20,8 @@ class Route(TypedDict):
 
     dev: str
     gateway: str
+    metric: NotRequired[int]
+    prefsrc: NotRequired[str]
 
 
 class Address(TypedDict):
@@ -28,10 +34,173 @@ class Address(TypedDict):
 
 
 class Link(TypedDict):
-    """Link information for the physical rescue uplink."""
+    """Fields used to identify the physical ports and current uplink addresses."""
 
+    ifname: str
+    link_type: str
     address: str
+    permaddr: NotRequired[str]
+    altnames: NotRequired[list[str]]
     addr_info: list[Address]
+
+
+@dataclass(frozen=True)
+class NetworkPort:
+    """A physical rescue interface and its optional installation-time pin."""
+
+    rescue_name: str
+    mac: str
+    installed_name: str | None
+
+
+@dataclass(frozen=True)
+class NetworkPlan:
+    """Network configuration and the inventory reviewed before erasing disks."""
+
+    uplink: NetworkPort
+    other_ports: tuple[NetworkPort, ...]
+    address: str
+    interfaces: str
+    sysctl: str
+
+    @property
+    def mac(self) -> str:
+        """Return the hardware MAC of the installed management interface."""
+        return self.uplink.mac
+
+    def preview(self) -> str:
+        """Display every physical port and the names selected for installation."""
+        rows = ["Rescue interface | MAC address       | Installed name | Bridge"]
+        for port in (self.uplink, *self.other_ports):
+            bridge = "vmbr0" if port == self.uplink else "none"
+            rows.append(
+                f"{port.rescue_name:16} | {port.mac} | "
+                f"{port.installed_name or '(unpinned)':14} | {bridge}"
+            )
+        return "\n".join(rows)
+
+    def answer_section(self) -> str:
+        """Give the upstream installer a MAC-to-name mapping for each selected port."""
+        mapping = "\n".join(
+            f"{json.dumps(port.mac)} = {json.dumps(port.installed_name)}"
+            for port in (self.uplink, *self.other_ports)
+            if port.installed_name is not None
+        )
+        return f"""[network]
+source = "from-dhcp"
+
+[network.interface-name-pinning]
+enabled = true
+[network.interface-name-pinning.mapping]
+{mapping}"""
+
+    def qemu_args(self) -> list[str]:
+        """Expose selected MACs to the installer, with DHCP only on the uplink."""
+        args = [
+            "-netdev",
+            "user,id=wan,restrict=on",
+            "-device",
+            f"virtio-net-pci,netdev=wan,mac={self.mac}",
+        ]
+        # An isolated hub per spare lets the installer write its .link rule.
+        for index, port in enumerate(self.other_ports, start=1):
+            if port.installed_name is not None:
+                args.extend(
+                    [
+                        "-netdev",
+                        f"hubport,id=spare{index},hubid={index}",
+                        "-device",
+                        f"virtio-net-pci,netdev=spare{index},mac={port.mac}",
+                    ]
+                )
+        return args
+
+
+def validate_interface_name(name: str) -> None:
+    """Check the upstream installer pinning rules and the loopback reservation."""
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{1,14}", name):
+        raise ValueError(
+            f"invalid installed interface name {name!r}: use 2 to 15 ASCII "
+            "letters, digits or underscores, starting with a letter"
+        )
+    if name in {"lo", "all", "default"} or re.fullmatch(
+        r"(?:bond|vlan|vmbr)[0-9]+", name
+    ):
+        raise ValueError(f"reserved installed interface name: {name!r}")
+    if re.fullmatch(r"eth[0-9]+", name):
+        raise ValueError(f"name {name!r} can race with kernel interface enumeration")
+
+
+def normalize_mac(address: str) -> str:
+    """Return a canonical 48-bit unicast Ethernet address."""
+    mac = address.lower()
+    if (
+        not re.fullmatch(r"(?:[a-f0-9]{2}:){5}[a-f0-9]{2}", mac)
+        or int(mac[:2], 16) & 1
+        or mac == "00:00:00:00:00:00"
+    ):
+        raise ValueError(f"invalid unicast Ethernet MAC address: {address!r}")
+    return mac
+
+
+def parse_nic_pin(spec: str) -> tuple[str, str]:
+    """Validate a MAC=NAME option before matching it to physical hardware."""
+    address, sep, name = spec.partition("=")
+    if not sep:
+        raise ValueError(f"expected MAC=NAME for network.nic-pins, got {spec!r}")
+    validate_interface_name(name)
+    return normalize_mac(address), name
+
+
+def plan_ports(
+    links: list[Link], rescue_uplink: str, uplink_name: str, pin_nic: Sequence[str]
+) -> tuple[NetworkPort, tuple[NetworkPort, ...]]:
+    """Match requested names to permanent physical MACs, including unused ports."""
+    validate_interface_name(uplink_name)
+    physical: dict[str, str] = {}
+    owners = {
+        name: link["ifname"]
+        for link in links
+        for name in (link["ifname"], *link.get("altnames", []))
+    }
+    for link in links:
+        name = link["ifname"]
+        device = SYS_CLASS_NET / name / "device"
+        if (
+            link["link_type"] != "ether"
+            or not device.exists()
+            or (device / "physfn").exists()
+        ):
+            continue
+        mac = normalize_mac(link.get("permaddr", link["address"]))
+        if mac in physical.values():
+            raise ValueError(f"ambiguous physical MAC address in rescue: {mac}")
+        physical[name] = mac
+
+    if rescue_uplink not in physical:
+        raise ValueError(
+            f"the rescue uplink {rescue_uplink!r} must be a physical Ethernet interface"
+        )
+    pins = {physical[rescue_uplink]: uplink_name}
+    for spec in pin_nic:
+        mac, target = parse_nic_pin(spec)
+        if mac not in physical.values():
+            raise ValueError(f"no physical rescue interface with MAC {mac}")
+        if mac in pins:
+            raise ValueError(f"duplicate pin for MAC {mac}")
+        if target in pins.values():
+            raise ValueError(f"duplicate installed interface name {target!r}")
+        pins[mac] = target
+
+    ports = {}
+    for name, mac in sorted(physical.items()):
+        installed_name = pins.get(mac)
+        if installed_name is not None and owners.get(installed_name, name) != name:
+            raise ValueError(
+                f"installed name {installed_name!r} belongs to another interface"
+            )
+        ports[name] = NetworkPort(name, mac, installed_name)
+    return ports.pop(rescue_uplink), tuple(ports.values())
 
 
 def ip_output(*args: str) -> bytes:
@@ -40,36 +209,46 @@ def ip_output(*args: str) -> bytes:
 
 
 def default_route(family: str) -> Route | None:
-    """Return the unique default route, or None if the address family has none."""
+    """Select the lowest-metric default route when its gateway is unambiguous."""
     routes: list[Route] = json.loads(ip_output(family, "route", "show", "default"))
     if not routes:
         return None
-    if len(routes) != 1 or not routes[0].get("gateway"):
+    metric = min(route.get("metric", 0) for route in routes)
+    routes = [route for route in routes if route.get("metric", 0) == metric]
+    if len(routes) != 1 or not routes[0].get("gateway") or not routes[0].get("dev"):
         raise ValueError(f"expected one {family} default route with a gateway")
     return routes[0]
 
 
 def network_config(
-    private_subnet: str, guest_ipv6: str | None
-) -> tuple[str, str, str, str]:
-    """Render host and guest interfaces using the rescue addresses and gateway."""
+    private_subnet: str,
+    guest_ipv6: str | None,
+    uplink_name: str = "nic0",
+    pin_nic: Sequence[str] = (),
+) -> NetworkPlan:
+    """Render host and guest networking from the selected physical rescue NICs."""
     route = default_route("-4")
     if route is None:
         raise ValueError("expected one -4 default route with a gateway")
     nic = route["dev"]
-    if not (Path("/sys/class/net") / nic / "device").exists():
-        raise ValueError("the rescue uplink must be a physical Ethernet interface")
-    links: list[Link] = json.loads(ip_output("address", "show", "dev", nic))
-    (link,) = links
-    mac = link["address"]
-    if not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", mac):
-        raise ValueError("expected a 48-bit Ethernet address")
+    links: list[Link] = json.loads(ip_output("address", "show"))
+    uplink, other_ports = plan_ports(links, nic, uplink_name, pin_nic)
+    link = next(link for link in links if link["ifname"] == nic)
+    # Keep the bridge's active MAC when rescue overrides the hardware address.
+    mac = normalize_mac(link["address"])
     addresses = [a for a in link["addr_info"] if a["scope"] == "global"]
-    (public,) = [
+    public_addresses = [
         ipaddress.IPv4Interface(f"{a['local']}/{a['prefixlen']}")
         for a in addresses
         if a["family"] == "inet"
     ]
+    if source := route.get("prefsrc"):
+        public_addresses = [
+            address for address in public_addresses if str(address.ip) == source
+        ]
+    if len(public_addresses) != 1:
+        raise ValueError(f"expected one global IPv4 address on the rescue uplink {nic}")
+    public = public_addresses[0]
     gateway = ipaddress.IPv4Address(route["gateway"])
     subnet = ipaddress.IPv4Network(private_subnet)
     if subnet.prefixlen > 30 or not any(
@@ -86,13 +265,13 @@ def network_config(
     interfaces = f"""auto lo
 iface lo inet loopback
 
-iface uplink0 inet manual
+iface {uplink_name} inet manual
 
 auto vmbr0
 iface vmbr0 inet static
     address {public.ip}/32
     hwaddress {mac}
-    bridge-ports uplink0
+    bridge-ports {uplink_name}
     bridge-stp off
     bridge-fd 0
     post-up ip route replace {gateway}/32 dev vmbr0
@@ -104,6 +283,8 @@ iface vmbr0 inet static
         for a in addresses
         if a["family"] == "inet6"
     ]
+    if v6route and (source := v6route.get("prefsrc")):
+        ipv6 = [address for address in ipv6 if str(address.ip) == source]
     if v6route or ipv6:
         if len(ipv6) != 1 or not v6route or v6route["dev"] != nic:
             raise ValueError(
@@ -146,8 +327,9 @@ iface vmbr1 inet static
         )
         sysctl += "net.ipv6.conf.all.forwarding=1\n"
 
-    return (
-        mac,
+    return NetworkPlan(
+        uplink,
+        other_ports,
         str(public.ip),
         interfaces + "\nsource /etc/network/interfaces.d/*\n",
         sysctl,

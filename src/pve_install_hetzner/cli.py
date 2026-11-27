@@ -24,7 +24,7 @@ from typing import NotRequired, TypedDict
 
 from .answer_files import load_answers
 from .health import disk_health
-from .hetzner_network import network_config, resolvers
+from .hetzner_network import NetworkPlan, network_config, resolvers
 from .pve_boot import detect_rescue_firmware, pin_root_pool
 
 DEFAULT_ISO = "proxmox-ve_9.3-1.iso"
@@ -178,7 +178,9 @@ def password_hash() -> str:
     ).strip()
 
 
-def answer(args: argparse.Namespace, mac: str, key: str, hashed: str) -> str:
+def answer(
+    args: argparse.Namespace, network: NetworkPlan, key: str, hashed: str
+) -> str:
     """Render the Proxmox unattended installer answer file."""
     quote = json.dumps
     return f"""[global]
@@ -192,13 +194,7 @@ root-ssh-keys = [{quote(key)}]
 reboot-on-error = false
 reboot-mode = "power-off"
 
-[network]
-source = "from-dhcp"
-
-[network.interface-name-pinning]
-enabled = true
-[network.interface-name-pinning.mapping]
-"{mac}" = "uplink0"
+{network.answer_section()}
 
 [disk-setup]
 filesystem = "zfs"
@@ -215,7 +211,7 @@ ordering = "before-network"
 def install(
     args: argparse.Namespace,
     disks: list[TargetDisk],
-    mac: str,
+    network: NetworkPlan,
     files: dict[str, str],
     key: str,
     target_firmware: str,
@@ -272,7 +268,7 @@ def install(
                 "insufficient rescue workspace to build the installation ISO"
             )
         toml = work / "answer.toml"
-        toml.write_text(answer(args, mac, key, password_hash()), encoding="utf-8")
+        toml.write_text(answer(args, network, key, password_hash()), encoding="utf-8")
         hook = work / "first-boot"
         hook.write_text(first_boot(files), encoding="utf-8")
         hook.chmod(0o700)
@@ -334,10 +330,7 @@ def install(
             "none",
             "-monitor",
             "none",
-            "-netdev",
-            "user,id=wan,restrict=on",
-            "-device",
-            f"virtio-net-pci,netdev=wan,mac={mac}",
+            *network.qemu_args(),
             "-kernel",
             work / "kernel",
             "-initrd",
@@ -387,6 +380,15 @@ def install(
             raise ValueError("disk erasure cancelled")
         if target_disks(args.disk) != disks:
             raise ValueError("disk inventory changed after preview")
+        if (
+            network_config(
+                args.guest_subnet, args.guest_ipv6, args.uplink_name, args.pin_nic
+            )
+            != network
+        ):
+            raise ValueError(
+                "physical NICs or public network configuration changed after preview"
+            )
         with tempfile.NamedTemporaryFile(
             prefix="pve-console-", suffix=".log", dir="/root", delete=False
         ) as log:
@@ -478,6 +480,8 @@ def main() -> None:
         p.error("installation.repository must be no-subscription or enterprise")
     if args.target_firmware not in ("auto", "bios", "uefi"):
         p.error("installation.target-firmware must be auto, bios or uefi")
+    args.uplink_name = args.uplink_name or "nic0"
+    args.pin_nic = args.pin_nic or []
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     if not re.fullmatch(rf"{label}(?:\.{label})+", args.fqdn) or len(args.fqdn) > 253:
         p.error("use a lowercase, fully qualified DNS hostname")
@@ -493,10 +497,10 @@ def main() -> None:
     os.umask(0o077)
     disks = target_disks(args.disk)
     key = read_public_key(args)
-    mac, address, interfaces, sysctl = network_config(
-        args.guest_subnet, args.guest_ipv6
+    network = network_config(
+        args.guest_subnet, args.guest_ipv6, args.uplink_name, args.pin_nic
     )
-    files = target_files(args, address, interfaces, sysctl)
+    files = target_files(args, network.address, network.interfaces, network.sysctl)
     rescue, secure_boot = detect_rescue_firmware()
     automatic = args.target_firmware == "auto"
     target = rescue if automatic else args.target_firmware
@@ -513,7 +517,8 @@ def main() -> None:
     for path, node in disks:
         print(f"{path}: {node['model']} {node['serial']} ({node['size']} bytes)")
         print(f"  {disk_health(path)}")
-    print(interfaces)
+    print(network.preview())
+    print(network.interfaces)
     if secure_boot == "enabled":
         message = (
             "Installation blocked: disable Secure Boot in firmware and restart rescue."
@@ -524,11 +529,11 @@ def main() -> None:
     if args.action == "install":
         with open("/run/lock/pve-rescue-install.lock", "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            install(args, disks, mac, files, key, target)
+            install(args, disks, network, files, key, target)
             pin_root_pool([path for path, _ in disks], target)
         print(
             f"Installer finished. {next_boot}, then connect with:\n"
-            f"ssh -L 8006:127.0.0.1:8006 root@{address}\nOpen https://localhost:8006/"
+            f"ssh -L 8006:127.0.0.1:8006 root@{network.address}\nOpen https://localhost:8006/"
         )
 
 

@@ -71,7 +71,12 @@ class FirmwareCliTest(unittest.TestCase):
                         ("/dev/b", {"model": "test", "serial": "B", "size": 1}),
                     ],
                     "read_public_key": Mock(),
-                    "network_config": lambda *_: ("mac", "192.0.2.1", "interfaces", ""),
+                    "network_config": lambda *_: Mock(
+                        address="192.0.2.1",
+                        interfaces="interfaces",
+                        sysctl="",
+                        preview=lambda: "fixed pin",
+                    ),
                     "target_files": Mock(),
                     "disk_health": Mock(return_value="unknown"),
                     "detect_rescue_firmware": self.detect,
