@@ -130,6 +130,6 @@ def configure(files: dict[str, str], *, zfs: bool = True) -> None:
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             # On failure systemd journals stderr and retains the pending marker.
             raise SystemExit(
-                f"Host access settings applied. Failed to pin the rpool GUID: {exc}. "
+                f"Host access settings applied. Failed to pin the rpool GUID: {exc}\n"
                 "After correcting the cause, restart proxmox-first-boot-network-pre.service."
             ) from exc
