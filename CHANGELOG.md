@@ -38,6 +38,17 @@ and the project adheres to
 - Let `install` prepare missing native tools or run `prepare` separately. Use
   `access.ssh-public-key` to supply a public key directly.
 
+### Fixed
+
+- Keep host networking and remote access available when first-boot ZFS
+  configuration needs attention.
+- Validate the kernel, initramfs and root device in the default GRUB entry on
+  ext4 and XFS installations.
+- Preserve drive-health warnings from incomplete SMART reports.
+- Keep entered settings when correcting network conflicts in the terminal
+  guide.
+- Show the serial log path when the installer times out.
+
 ## [1.0.0] - 2026-11-26
 
 ### Added

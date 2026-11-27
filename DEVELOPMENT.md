@@ -56,9 +56,10 @@ Tag `v1.0.0` identifies the final standalone `pve-install` script.
 
 |                                Path                                | Responsibility |
 | ------------------------------------------------------------------ | -------------- |
-| [cli.py](./src/pve_install_hetzner/cli.py)                         | Parses CLI options, inspects the target disks and runs the ISO installer. |
+| [cli.py](./src/pve_install_hetzner/cli.py)                         | Reviews the plan, confirms disk erasure and runs the ISO installer. |
 | [answer_files.py](./src/pve_install_hetzner/answer_files.py)       | Reads the TOML settings used to plan and install a node. |
 | [guidance.py](./src/pve_install_hetzner/guidance.py)               | Collects terminal settings, reviews supplied answers and reads root credentials. |
+| [disks.py](./src/pve_install_hetzner/disks.py)                     | Discovers whole disks and checks their identity and availability. |
 | [storage.py](./src/pve_install_hetzner/storage.py)                 | Validates layout constraints and renders the storage section of the Proxmox answer file. |
 | [health.py](./src/pve_install_hetzner/health.py)                   | Reads SMART and NVMe device health for the preview. |
 | [prepare-rescue.sh](./src/pve_install_hetzner/prepare-rescue.sh)   | Installs the native dependencies for rescue. |
@@ -99,7 +100,10 @@ uv run --locked pytest
 ```
 
 To run a single suite, pass its path, for example
-`uv run --locked pytest tests/test_firmware.py`.
+`uv run --locked pytest tests/test_firmware.py`. The
+[disk tests](./tests/test_disks.py) cover whole-disk eligibility. The
+[QEMU tests](./tests/test_qemu.py) cover erase confirmation, hardware changes at
+the prompt and timeout cleanup.
 
 ### Test a wheel<a id="wheel-tests"></a>
 
@@ -123,8 +127,10 @@ Omit `--layout` to exercise every layout. Use `--work-dir` to select a
 filesystem with space for the disk images, `--disk-count` to vary the member
 count of one layout, or `--firmware uefi --sector-size 4096` for native 4K
 sectors. The matrix reverses NIC order on boot and checks the pinned names,
-bridges, route and mounted root filesystem. It checks that key-based SSH and the
-web interface work.
+bridges, route and mounted root filesystem. It verifies key-only root SSH and
+loopback-only web and SPICE listeners (ports 8006 and 3128). For ZFS, it runs
+`proxmox-boot-tool refresh` and checks the pool GUID on each disk's EFI System
+Partition.
 
 For firmware changes, test both overrides. Start rescue in BIOS mode and install
 for UEFI, then reverse the modes. Use fresh EFI variables to exercise the

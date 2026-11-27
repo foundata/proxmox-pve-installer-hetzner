@@ -103,7 +103,9 @@ pve-install-hetzner
 1. Enter the node's fully qualified hostname, notification email and OpenSSH
    public key (paste it or enter the path to its public key file in rescue).
    Review the defaults for storage, firmware, networking and package sources.
-   Press Enter to accept them, or type the option name to edit a value.
+   Press Enter to accept them, or type the option name to edit a value. If
+   network settings conflict, the guide identifies which options you can edit
+   and keeps the rest of your answers.
 
 2. Select whole disks from the numbered inventory. Check the models, serial
    numbers and capacities, then enter their numbers in the intended order. The
@@ -218,7 +220,9 @@ pve-install-hetzner install --answer-file pve01.toml --unattended
 An unattended installation leaves the machine in rescue until you reboot it.
 
 Use `prepare` to install the native tools separately if
-you want them ready in advance.
+you want them ready in advance. Key validation needs `ssh-keygen`, and
+hashing a plaintext root password needs `openssl`. If either is missing, run
+`pve-install-hetzner prepare` in rescue and retry.
 
 ## Storage layouts<a id="storage"></a>
 
@@ -367,6 +371,11 @@ On a healthy installation, expect these results.
   `journalctl -b -u proxmox-first-boot-network-pre -u networking`. Compare the
   MAC address of the pinned uplink (`nic0` by default) and the routes on
   `vmbr0` with the plan.
+- **First boot reports a ZFS root-pool error.** The hook writes the network
+  and access settings before it pins the pool GUID for future kernel updates.
+  Inspect `journalctl -b -u proxmox-first-boot-network-pre`. Once you have
+  corrected the reported cause, run
+  `systemctl restart proxmox-first-boot-network-pre.service`.
 - **Another OS booted.** Use the firmware's one-time boot menu to select an
   installation disk in the [planned firmware mode](#firmware).
 - **The mirror is missing from the boot menu.** Check the firmware mode on the
