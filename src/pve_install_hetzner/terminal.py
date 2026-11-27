@@ -14,6 +14,7 @@ from typing import TextIO
 
 from prompt_toolkit import Application, PromptSession
 from prompt_toolkit.formatted_text import StyleAndTextTuples
+from prompt_toolkit.history import DummyHistory
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.layout import FormattedTextControl, Layout, Window
 from prompt_toolkit.output import create_output
@@ -111,16 +112,23 @@ def ask(
     label: str, *, default: str = "", hidden: bool = False, followup: bool = False
 ) -> str:
     """Keep the question on stderr and treat pasted text as one answer."""
-    use_editor = not hidden and keyboard()
-    hint = f" [{default}]" if default and not use_editor else ""
+    use_editor = keyboard()
+    hint = ""
+    if not use_editor:
+        if hidden:
+            hint = " (input is hidden)"
+        elif default:
+            hint = f" [{default}]"
     _question(label + hint, followup=followup)
-    if hidden:
-        return getpass.getpass("", stream=sys.stderr)
     if use_editor:
         prompt: PromptSession[str] = PromptSession(
-            output=create_output(stdout=sys.stderr)
+            output=create_output(stdout=sys.stderr),
+            is_password=hidden,
+            history=DummyHistory() if hidden else None,
         )
         return prompt.prompt(default=default, reserve_space_for_menu=0)
+    if hidden:
+        return getpass.getpass("", stream=sys.stderr)
     return input("") or default
 
 

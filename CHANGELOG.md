@@ -14,7 +14,10 @@ and the project adheres to
 
 ## [Unreleased]
 
-- Nothing worth mentioning right now.
+### Changed
+
+- Show asterisks when entering and confirming the root password in the wizard.
+  On basic terminals, the prompts explain that input is hidden.
 
 ## [2.0.0] - 2026-11-27
 

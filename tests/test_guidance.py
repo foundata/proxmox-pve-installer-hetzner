@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from pve_install_hetzner import guidance
+from pve_install_hetzner import guidance, terminal
 from pve_install_hetzner.answer_files import field_name, load_answers
 
 DISKS = [
@@ -235,13 +235,39 @@ def test_unattended_never_falls_back_to_getpass() -> None:
         guidance.password_hash(settings(unattended=True))
 
 
-def test_interactive_password_confirmation() -> None:
+def test_interactive_password_confirmation(capsys: pytest.CaptureFixture[str]) -> None:
     with (
         patch("sys.stdin.isatty", return_value=True),
+        patch.object(terminal, "keyboard", return_value=False),
         patch("getpass.getpass", side_effect=["new passphrase", "typo passphrase"]),
         pytest.raises(ValueError, match="must match"),
     ):
         guidance.password_hash(settings())
+    prompts = capsys.readouterr().err
+    assert "? New root password (input is hidden)" in prompts
+    assert "? Confirm new password (input is hidden)" in prompts
+
+
+def test_keyboard_password_shows_asterisks_while_preserving_input() -> None:
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input.defaults import create_pipe_input
+    from prompt_toolkit.output.plain_text import PlainTextOutput
+
+    display = io.StringIO()
+    output = PlainTextOutput(display)
+    password = "sample passphrase"
+    with (
+        create_pipe_input() as pipe,
+        create_app_session(input=pipe, output=output),
+        patch.object(terminal, "keyboard", return_value=True),
+        patch.object(terminal, "create_output", return_value=output),
+    ):
+        for label in ("New root password", "Confirm new password"):
+            pipe.send_text(password + "x\x7f\r")
+            assert terminal.ask(label, hidden=True) == password
+    transcript = display.getvalue()
+    assert transcript.count("*" * len(password)) >= 2
+    assert password not in transcript
 
 
 def test_retry_pasted_key_and_file_before_disk_selection(
@@ -313,8 +339,6 @@ def test_keyboard_disk_order_after_toggle_and_revisit() -> None:
     from prompt_toolkit.input.defaults import create_pipe_input
     from prompt_toolkit.output import DummyOutput
 
-    from pve_install_hetzner import terminal
-
     up, down = "\x1b[A", "\x1b[B"
     with (
         create_pipe_input() as pipe,
@@ -356,8 +380,6 @@ def test_private_key_paste_does_not_leak_into_errors(
 def test_plain_prompt_separates_question_input_and_next_message(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from pve_install_hetzner import terminal
-
     def enter(_prompt: str) -> str:
         assert capsys.readouterr().err.endswith(
             "(developed by foundata)\n"
