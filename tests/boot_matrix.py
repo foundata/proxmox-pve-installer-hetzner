@@ -123,6 +123,60 @@ def check_pool(status: str, layout: str, disk_count: int) -> None:
         raise ValueError(f"unexpected {layout} topology:\n{status}")
 
 
+def check_regenerated_entries(ssh: list[str], firmware: str, disk_count: int) -> None:
+    """Refresh every guest ESP and verify its regenerated kernel arguments."""
+    esps = [f"/dev/{virtio_disk_name(index)}2" for index in range(disk_count)]
+    script = r"""set -eu
+firmware=$1
+shift
+guid=$(zpool get -H -o value guid rpool)
+dataset=$(findmnt -n -o SOURCE /)
+expected="root=ZFS=$guid/${dataset#rpool/}"
+if [ "$firmware" = uefi ]; then
+    source=/etc/kernel/cmdline
+else
+    source=/etc/default/grub.d/zfs.cfg
+fi
+# A unique marker distinguishes regeneration from the entries pinned before first boot.
+sed -i 's/root=ZFS=/pve_matrix_refresh=1 root=ZFS=/' "$source"
+proxmox-boot-tool refresh
+esp=$(mktemp -d)
+trap 'mountpoint -q "$esp" && umount "$esp"; rmdir "$esp"' EXIT
+for partition do
+    mount -t vfat -o ro,nodev,noexec,nosuid "$partition" "$esp"
+    if [ "$firmware" = uefi ]; then
+        set -- "$esp"/loader/entries/proxmox-*.conf
+    else
+        set -- "$esp/grub/grub.cfg"
+    fi
+    for entry do
+        awk -v expected="$expected" '
+        $1 == "options" || ($1 == "linux" && $2 ~ /vmlinuz-/) {
+            seen=1; root=""; marker=0
+            for (i=2; i<=NF; i++) {
+                if ($i ~ /^root=/) root=$i
+                if ($i == "pve_matrix_refresh=1") marker=1
+            }
+            if (root != expected || !marker) {
+                print "Unexpected regenerated boot arguments in " FILENAME ": " $0 > "/dev/stderr"
+                exit 1
+            }
+        }
+        END { if (!seen) exit 1 }
+        ' "$entry"
+    done
+    umount "$esp"
+done
+"""
+    subprocess.run(
+        [*ssh, "sh", "-s", "--", firmware, *esps],
+        input=script,
+        text=True,
+        check=True,
+        timeout=300,
+    )
+
+
 def cold_boot(
     work: Path,
     disks: list[Path],
@@ -229,6 +283,24 @@ ip -4 -o address show dev vmbr1 | grep -Fq '192.168.20.1/24'
 test "$(findmnt -n -o FSTYPE /)" = '{"zfs" if layout.startswith("zfs-") else layout}'
 pveversion
 curl -kfsS --retry 20 --retry-connrefused --retry-delay 2 https://127.0.0.1:8006/ -o /dev/null
+set -- $SSH_CONNECTION
+effective=$(sshd -T -C "user=root,addr=$1,host=$1,laddr=$3,lport=$4")
+echo "$effective" | grep -Eq '^permitrootlogin (prohibit-password|without-password)$'
+echo "$effective" | grep -Fxq 'pubkeyauthentication yes'
+for port in 8006 3128; do
+    for attempt in $(seq 1 20); do
+        sockets=$(ss -H -lnt "sport = :$port" | awk '{{print $4}}')
+        [ -n "$sockets" ] && break
+        sleep 1
+    done
+    [ -n "$sockets" ] || {{ echo "Missing listener on $port" >&2; exit 1; }}
+    for socket in $sockets; do
+        case "$socket" in
+            "127.0.0.1:$port"|"[::1]:$port"|"[::ffff:127.0.0.1]:$port") ;;
+            *) echo "Non-loopback listener on $socket" >&2; exit 1 ;;
+        esac
+    done
+done
 """
             subprocess.run([*ssh, checks], check=True, timeout=120)
             if layout.startswith("zfs-"):
@@ -236,6 +308,7 @@ curl -kfsS --retry 20 --retry-connrefused --retry-delay 2 https://127.0.0.1:8006
                     [*ssh, "zpool status rpool"], text=True, timeout=15
                 )
                 check_pool(status, layout, len(disks))
+                check_regenerated_entries(ssh, firmware, len(disks))
         finally:
             vm.terminate()
             try:
