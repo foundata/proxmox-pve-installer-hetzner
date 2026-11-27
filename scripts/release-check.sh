@@ -24,7 +24,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 uv run --locked ruff format --check src tests
 uv run --locked ruff check src tests
 uv run --locked mypy src tests
-for script in scripts/release-check.sh src/pve_install_hetzner/prepare-rescue.sh; do
+for script in scripts/*.sh src/pve_install_hetzner/prepare-rescue.sh; do
   bash -n "$script"
   shellcheck "$script"
   shfmt -i 2 -d "$script"
@@ -36,12 +36,13 @@ uv run --locked release build --out "$artifacts" --expect "$version"
 uv run --locked release artifacts verify "$artifacts/artifacts.json"
 uv run --locked python tests/check_artifacts.py "$artifacts"
 
-cd "$scratch"
 wheels=("$artifacts"/*.whl)
+scripts/rescue-wheelhouse.sh "${wheels[0]}" "$scratch/wheelhouse"
+cd "$scratch"
 export PIPX_HOME="$scratch/pipx" PIPX_BIN_DIR="$scratch/pipx-bin" PIPX_MAN_DIR="$scratch/pipx-man"
 export UV_TOOL_DIR="$scratch/uv-tools" UV_TOOL_BIN_DIR="$scratch/uv-bin"
-pipx install --python "$(uv python find 3.13)" "${wheels[0]}"
-uv tool install --python 3.13 --no-index "${wheels[0]}"
+PIP_NO_INDEX=1 PIP_FIND_LINKS="$scratch/wheelhouse" pipx install --python "$(uv python find 3.13)" "${wheels[0]}"
+uv tool install --python 3.13 --no-index --find-links "$scratch/wheelhouse" "${wheels[0]}"
 for bin in "$PIPX_BIN_DIR" "$UV_TOOL_BIN_DIR"; do
   tool="$bin/pve-install-hetzner"
   [[ $("$tool" --version) == "pve-install-hetzner $version" ]]
