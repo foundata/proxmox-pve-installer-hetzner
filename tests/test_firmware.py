@@ -73,6 +73,7 @@ class FirmwareCliTest(unittest.TestCase):
                     "read_public_key": Mock(),
                     "network_config": lambda *_: ("mac", "192.0.2.1", "interfaces", ""),
                     "target_files": Mock(),
+                    "disk_health": Mock(return_value="unknown"),
                     "detect_rescue_firmware": self.detect,
                     "install": self.install,
                     "pin_root_pool": self.pin,

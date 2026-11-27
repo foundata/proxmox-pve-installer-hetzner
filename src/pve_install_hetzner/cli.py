@@ -23,6 +23,7 @@ from types import FrameType
 from typing import NotRequired, TypedDict
 
 from .answer_files import load_answers
+from .health import disk_health
 from .hetzner_network import network_config, resolvers
 from .pve_boot import detect_rescue_firmware, pin_root_pool
 
@@ -511,6 +512,7 @@ def main() -> None:
     print(f"Next physical boot     {next_boot}")
     for path, node in disks:
         print(f"{path}: {node['model']} {node['serial']} ({node['size']} bytes)")
+        print(f"  {disk_health(path)}")
     print(interfaces)
     if secure_boot == "enabled":
         message = (
