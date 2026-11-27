@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -63,6 +64,7 @@ class FirmwareCliTest(unittest.TestCase):
         self.detect = Mock()
         network = Mock(address="192.0.2.1", interfaces="interfaces", sysctl="")
         network.preview.return_value = "nic0 on vmbr0"
+        network.routing = ("Guest IPv4 via vmbr1",)
         self.enterContext(
             patch.dict(
                 vars(installer),
@@ -115,7 +117,7 @@ class FirmwareCliTest(unittest.TestCase):
         self.enterContext(patch.object(Path, "is_dir", return_value=True))
         self.addCleanup(os.umask, os.umask(0o077))
 
-    def cli(self, action: str, *answers: str) -> str:
+    def cli(self, action: str, *answers: str, save_to: Path | None = None) -> str:
         lines = [
             'host.fqdn = "pve.example.net"',
             'host.email = "ops@example.net"',
@@ -127,10 +129,38 @@ class FirmwareCliTest(unittest.TestCase):
         if action == "install":
             argv.append("--unattended")
             lines.append('access.root-password-file = "-"')
+        if save_to:
+            argv.extend(["--save-answer-file", str(save_to)])
         self.answer_path.write_text("\n".join(lines), encoding="utf-8")
         with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as out:
             installer.main()
         return out.getvalue()
+
+    def test_review_and_save_complete_answer_file(self) -> None:
+        self.detect.return_value = ("bios", "unknown")
+        output = self.answer_path.with_name("reviewed.toml")
+        answers = ["settings", "timezone", "Europe/Berlin", "", "finish"]
+        with (
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch("builtins.input", side_effect=answers),
+            patch.object(installer, "password_hash", side_effect=AssertionError),
+        ):
+            self.cli(
+                "plan",
+                'host.timezone = "UTC"',
+                'access.root-password-hash-file = "missing.hash"',
+                save_to=output,
+            )
+        with output.open("rb") as saved:
+            data = tomllib.load(saved)
+        self.assertEqual(data["host"]["timezone"], "Europe/Berlin")
+        self.assertEqual(data["storage"]["disks"], ["/dev/a", "/dev/b"])
+        self.assertEqual(
+            data["access"]["root-password-hash-file"],
+            str(self.answer_path.parent / "missing.hash"),
+        )
+        self.assertIn('host.timezone = "UTC"', self.answer_path.read_text())
+        self.install.assert_not_called()
 
     def test_rescue_and_target_matrix(self) -> None:
         labels = {"bios": "Legacy BIOS", "uefi": "UEFI"}
@@ -186,9 +216,17 @@ class FirmwareCliTest(unittest.TestCase):
         inputs = [
             "pve.example.net",
             "ops@example.net",
+            "",
             "ssh-ed25519 test",
             "",
             "2 1",
+            "details",
+            "settings",
+            "timezone",
+            "Europe/Berlin",
+            "",
+            "disks",
+            "1,2",
             "",
         ]
         with (
@@ -204,12 +242,20 @@ class FirmwareCliTest(unittest.TestCase):
                 return_value=[("/dev/a", "A"), ("/dev/b", "B")],
             ),
             patch("builtins.input", side_effect=inputs),
+            patch(
+                "getpass.getpass",
+                side_effect=AssertionError("unexpected password prompt"),
+            ),
             patch.object(installer, "prepare_rescue") as prepare,
             patch.object(installer, "password_hash") as secret,
-            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()) as out,
         ):
             installer.main()
-        self.assertIn("Installation cancelled", out.getvalue())
+        transcript = out.getvalue()
+        self.assertIn("Installation cancelled", transcript)
+        self.assertIn("/etc/network/interfaces\ninterfaces", transcript)
+        self.assertIn("Timezone               Europe/Berlin", transcript)
+        self.assertEqual(transcript.count("Installation plan"), 3)
         prepare.assert_not_called()
         secret.assert_not_called()
         self.install.assert_not_called()

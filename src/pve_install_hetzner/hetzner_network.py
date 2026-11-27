@@ -62,6 +62,7 @@ class NetworkPlan:
     address: str
     interfaces: str
     sysctl: str
+    routing: tuple[str, ...]
 
     @property
     def mac(self) -> str:
@@ -317,6 +318,7 @@ iface vmbr0 inet static
     post-up ip route replace {gateway}/32 dev vmbr0
     post-up ip route replace default via {gateway} dev vmbr0
 """
+    routing = [f"vmbr0  Management IPv4 {public.ip}/32 via {gateway}"]
     v6route = default_route("-6")
     ipv6 = [
         ipaddress.IPv6Interface(f"{a['local']}/{a['prefixlen']}")
@@ -330,10 +332,12 @@ iface vmbr0 inet static
             raise ValueError(
                 "expected one global IPv6 address and default route on the uplink"
             )
+        gateway6 = ipaddress.IPv6Address(v6route["gateway"])
+        routing.append(f"vmbr0  Management IPv6 {ipv6[0]} via {gateway6}")
         interfaces += f"""
 iface vmbr0 inet6 static
     address {ipv6[0]}
-    gateway {ipaddress.IPv6Address(v6route["gateway"])}
+    gateway {gateway6}
 """
 
     nat = f"POSTROUTING -s {subnet} -o vmbr0 -j MASQUERADE"
@@ -350,6 +354,7 @@ iface vmbr1 inet static
     post-up iptables-legacy -t raw -C {zone} || iptables-legacy -t raw -I {zone}
     post-down iptables-legacy -t raw -D {zone}
 """
+    routing.append(f"vmbr1  Guest IPv4 {subnet}, gateway {subnet[1]}, NAT via vmbr0")
     sysctl = "net.ipv4.ip_forward=1\n"
     if guest_ipv6:
         guest = ipaddress.IPv6Network(guest_ipv6)
@@ -366,6 +371,7 @@ iface vmbr1 inet static
         interfaces += (
             f"\niface vmbr1 inet6 static\n    address {guest[1]}/{guest.prefixlen}\n"
         )
+        routing.append(f"vmbr1  Routed guest IPv6 {guest}, gateway {guest[1]}")
         sysctl += "net.ipv6.conf.all.forwarding=1\n"
 
     return NetworkPlan(
@@ -374,6 +380,7 @@ iface vmbr1 inet static
         str(public.ip),
         interfaces + "\nsource /etc/network/interfaces.d/*\n",
         sysctl,
+        tuple(routing),
     )
 
 

@@ -20,18 +20,20 @@ from importlib.metadata import version
 from pathlib import Path
 from types import FrameType
 
+from . import terminal
 from .answer_files import load_answers, save_answers
 from .disks import GIB, TargetDisk, disk_inventory, target_disks
 from .guidance import (
     complete_options,
-    confirm_continue,
+    edit_settings,
     password_hash,
     read_public_key,
+    select_disks,
 )
 from .health import disk_health
 from .hetzner_network import NetworkPlan, network_config, nic_inventory, resolvers
 from .pve_boot import detect_rescue_firmware, verify_installation
-from .storage import LAYOUTS, disk_setup, validate_layout
+from .storage import disk_setup, validate_disk_count, validate_layout
 
 DEFAULT_ISO = "proxmox-ve_9.3-1.iso"
 DEFAULT_ISO_BYTES = 1_808_074_752
@@ -130,7 +132,10 @@ def prepare_rescue(*, timeout: float = 1800) -> None:
         with (
             resources.as_file(script) as path,
             subprocess.Popen(
-                ["/bin/bash", path], stdin=subprocess.DEVNULL, start_new_session=True
+                ["/bin/bash", path],
+                stdin=subprocess.DEVNULL,
+                stdout=sys.stderr,
+                start_new_session=True,
             ) as shell,
         ):
             try:
@@ -309,6 +314,7 @@ def install(
         work = Path(temp)
         iso: Path = args.iso or work / DEFAULT_ISO
         if args.iso is None:
+            terminal.phase(f"Downloading installation ISO {DEFAULT_ISO}")
             subprocess.run(
                 [
                     "curl",
@@ -321,11 +327,13 @@ def install(
                     iso,
                     f"https://enterprise.proxmox.com/iso/{DEFAULT_ISO}",
                 ],
+                stdout=sys.stderr,
                 check=True,
                 timeout=1800,
             )
+        terminal.phase("Checking installation ISO checksum")
         verified_iso = verify_media(iso, downloaded=args.iso is None)
-        print(f"Verified installation media: {verified_iso}")
+        terminal.phase(f"Verified ISO checksum for {verified_iso}")
         check_workspace(
             shutil.disk_usage(work).free, iso.stat().st_size, download=False
         )
@@ -337,8 +345,10 @@ def install(
         )
         hook.chmod(0o700)
         cdrom = work / "install.iso"
+        terminal.phase("Preparing unattended installation media")
         subprocess.run(
             ["proxmox-auto-install-assistant", "validate-answer", toml],
+            stdout=sys.stderr,
             check=True,
             timeout=60,
         )
@@ -358,6 +368,7 @@ def install(
                 "--output",
                 cdrom,
             ],
+            stdout=sys.stderr,
             check=True,
             timeout=900,
         )
@@ -375,6 +386,7 @@ def install(
                 "/boot/initrd.img",
                 work / "initrd",
             ],
+            stdout=sys.stderr,
             check=True,
             timeout=900,
         )
@@ -386,14 +398,20 @@ def install(
         check_memory()
         if not args.unattended:
             phrase = "ERASE " + " ".join(str(path) for path, _ in disks)
-            print(f"All data on the selected disks will be overwritten. Type {phrase}")
-            if input("> ") != phrase:
+            terminal.tell("")
+            terminal.heading("Erase the selected disks")
+            terminal.tell(
+                f"All data on these disks will be overwritten. Type exactly:\n{phrase}"
+            )
+            if terminal.ask("Erase confirmation") != phrase:
                 raise ValueError("disk erasure cancelled")
         verify_selection(args, disks, network)
         with tempfile.NamedTemporaryFile(
             prefix="pve-console-", suffix=".log", dir="/root", delete=False
         ) as log:
-            print(f"Installing. Watch progress with tail -f {log.name}", flush=True)
+            terminal.phase(
+                f"Installing Proxmox VE. Follow the serial log with tail -f {log.name}"
+            )
             with subprocess.Popen([*qemu, "-serial", f"file:{log.name}"]) as vm:
                 limit_seconds = 45 * 60
                 try:
@@ -458,6 +476,116 @@ def argument_parser() -> argparse.ArgumentParser:
     return p
 
 
+def review_action(action: str, network: NetworkPlan) -> str:
+    preview = action == "plan"
+    rows = (
+        [terminal.Row("finish", "Finish read-only preview")]
+        if preview
+        else [terminal.Row("cancel", "Cancel")]
+    )
+    rows.extend(
+        [
+            terminal.Row("details", "Show /etc/network/interfaces"),
+            terminal.Row("settings", "Edit settings"),
+            terminal.Row("disks", "Change disks"),
+        ]
+    )
+    if not preview:
+        rows.append(terminal.Row("finish", "Continue installation"))
+    while True:
+        choice = terminal.choose("Review the plan", rows, rows[0].key)
+        if choice != "details":
+            return choice
+        terminal.heading("/etc/network/interfaces")
+        terminal.tell(network.interfaces)
+
+
+def review_plan(
+    args: argparse.Namespace,
+    network: NetworkPlan,
+    *,
+    guided: bool,
+    parser: argparse.ArgumentParser,
+) -> tuple[list[TargetDisk], str, str, dict[str, str]]:
+    """Inspect the selected hardware and validate the exact plan being displayed."""
+    disks = target_disks(args.disk)
+    rescue, secure_boot = detect_rescue_firmware()
+    automatic = args.target_firmware == "auto"
+    target = rescue if automatic else args.target_firmware
+    selection = "automatic" if automatic else "explicit override"
+    next_boot = f"Select an installation disk in {FIRMWARE_NAMES[target]} mode"
+    emit = terminal.tell if guided else print
+    if guided:
+        terminal.tell("")
+        terminal.heading("Installation plan")
+    emit(f"{args.fqdn} | {args.iso or DEFAULT_ISO} | {args.layout} | {args.repository}")
+    if guided:
+        emit(f"Notification email     {args.email}")
+        emit(f"Timezone               {args.timezone}")
+        terminal.tell("")
+        terminal.heading("Boot firmware")
+    emit(f"Rescue boot mode       {FIRMWARE_NAMES[rescue]}")
+    emit(f"Disk boot mode         {FIRMWARE_NAMES[target]} ({selection})")
+    emit(f"Rescue Secure Boot     {secure_boot}")
+    emit(
+        f"Target Secure Boot     {'Must be disabled' if target == 'uefi' else 'Not applicable to BIOS'}"
+    )
+    emit(f"Next physical boot     {next_boot}")
+    if guided:
+        terminal.tell("")
+        terminal.heading("Disks in installation order")
+    for index, (choice, (path, node)) in enumerate(
+        zip(args.disk, disks, strict=True), 1
+    ):
+        if args.layout == "zfs-raid10" and index % 2:
+            emit(f"Mirror pair {index // 2 + 1}")
+        if guided:
+            emit(f"{index}. {path}  {node['model']}  {node['size'] / GIB:.1f} GiB")
+            emit(f"   Serial {node['serial']}")
+            emit(f"   {choice}")
+        else:
+            emit(
+                f"{choice} ({path}): {node['model']} {node['serial']} ({node['size']} bytes)"
+            )
+        emit(
+            f"  Logical sector {node['log-sec']} bytes, physical sector {node['phy-sec']} bytes"
+        )
+        health = disk_health(path)
+        if guided and health.startswith("WARNING:"):
+            terminal.problem(health)
+        else:
+            emit(f"  {health}")
+    if guided:
+        terminal.tell("")
+        terminal.heading("Network")
+    emit(network.preview())
+    if guided:
+        for route in network.routing:
+            emit(route)
+    else:
+        emit(network.interfaces)
+    try:
+        if secure_boot == "enabled":
+            raise ValueError("disable Secure Boot in firmware and restart rescue")
+        validate_layout(args.layout, disks, target)
+        files = target_files(args, network.address, network.interfaces, network.sysctl)
+        check_memory()
+        if args.iso is not None:
+            if not args.iso.is_file() or not os.access(args.iso, os.R_OK):
+                raise ValueError(f"unreadable local ISO: {args.iso}")
+            emit(
+                f"Local installation media: {verify_media(args.iso)} (SHA-256 verified)"
+            )
+        check_workspace(
+            shutil.disk_usage("/root").free,
+            args.iso.stat().st_size if args.iso else DEFAULT_ISO_BYTES,
+            download=args.iso is None,
+        )
+    except ValueError as exc:
+        parser.exit(1, f"Installation blocked: {exc}\n")
+    return disks, target, next_boot, files
+
+
 def main() -> None:
     """Check the rescue environment and dispatch the requested installation step."""
     p = argument_parser()
@@ -472,7 +600,9 @@ def main() -> None:
     ):
         p.error("requires root in amd64 Hetzner Debian 13 rescue with KVM enabled")
     if args.action == "prepare":
+        terminal.phase("Preparing native rescue tools")
         prepare_rescue()
+        terminal.phase("Prepared native rescue tools")
         return
 
     load_answers(args)
@@ -488,61 +618,51 @@ def main() -> None:
             args.guest_subnet, args.guest_ipv6, args.uplink_name, args.pin_nic
         )
 
+    supplied_key = bool(args.ssh_key or args.ssh_public_key)
+    if guided:
+        terminal.welcome(preview=args.action == "plan")
     complete_options(
         args,
         interactive=interactive,
-        layouts=tuple(LAYOUTS),
         disk_inventory=disk_inventory,
         nic_inventory=nic_inventory,
         validate_network=selected_network,
     )
-    disks = target_disks(args.disk)
-    key = read_public_key(args)
-    network = selected_network()
-    rescue, secure_boot = detect_rescue_firmware()
-    automatic = args.target_firmware == "auto"
-    target = rescue if automatic else args.target_firmware
-    selection = "automatic" if automatic else "explicit override"
-    next_boot = f"Select an installation disk in {FIRMWARE_NAMES[target]} mode"
-    print(
-        f"{args.fqdn} | {args.iso or DEFAULT_ISO} | {args.layout} | {args.repository}"
-    )
-    print(f"Rescue boot mode       {FIRMWARE_NAMES[rescue]}")
-    print(f"Disk boot mode         {FIRMWARE_NAMES[target]} ({selection})")
-    print(f"Rescue Secure Boot     {secure_boot}")
-    print(
-        f"Target Secure Boot     {'Must be disabled' if target == 'uefi' else 'Not applicable to BIOS'}"
-    )
-    print(f"Next physical boot     {next_boot}")
-    for choice, (path, node) in zip(args.disk, disks, strict=True):
-        print(
-            f"{choice} ({path}): {node['model']} {node['serial']} ({node['size']} bytes)"
+    while True:
+        key = read_public_key(args, announce=guided and supplied_key)
+        supplied_key = False
+        network = selected_network()
+        disks, target, next_boot, files = review_plan(
+            args, network, guided=guided, parser=p
         )
-        print(
-            f"  Logical sector {node['log-sec']} bytes, physical sector {node['phy-sec']} bytes"
-        )
-        print(f"  {disk_health(path)}")
-    print(network.preview())
-    print(network.interfaces)
-    try:
-        if secure_boot == "enabled":
-            raise ValueError("disable Secure Boot in firmware and restart rescue")
-        validate_layout(args.layout, disks, target)
-        files = target_files(args, network.address, network.interfaces, network.sysctl)
-        check_memory()
-        if args.iso is not None:
-            if not args.iso.is_file() or not os.access(args.iso, os.R_OK):
-                raise ValueError(f"unreadable local ISO: {args.iso}")
-            print(
-                f"Local installation media: {verify_media(args.iso)} (SHA-256 verified)"
-            )
-        check_workspace(
-            shutil.disk_usage("/root").free,
-            args.iso.stat().st_size if args.iso else DEFAULT_ISO_BYTES,
-            download=args.iso is None,
-        )
-    except ValueError as exc:
-        p.exit(1, f"Installation blocked: {exc}\n")
+        if not guided:
+            break
+        action = review_action(args.action, network)
+        if action == "cancel":
+            terminal.tell("Installation cancelled.")
+            return
+        if action == "finish":
+            break
+        while True:
+            if action == "settings":
+                edit_settings(
+                    args,
+                    nic_inventory,
+                    selected_network,
+                    disk_inventory,
+                )
+                try:
+                    validate_disk_count(args.layout, len(args.disk))
+                except ValueError:
+                    action = "disks"
+                else:
+                    break
+            selected = select_disks(args.layout, disk_inventory, args.disk)
+            if selected is not None:
+                args.disk = selected
+                break
+            action = "settings"
+
     if args.action == "plan":
         if missing := missing_dependencies(args.layout, target):
             print("Native tools to prepare: " + ", ".join(missing))
@@ -553,18 +673,16 @@ def main() -> None:
             save_answers(args, args.save_answer_file)
             print(f"Saved the reviewed answers to {args.save_answer_file}")
         return
-    if guided and not confirm_continue():
-        print("Installation cancelled.")
-        return
     with open("/run/lock/pve-rescue-install.lock", "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         hashed = password_hash(args)
         if missing := missing_dependencies(args.layout, target):
-            print(f"Preparing rescue tools: {', '.join(missing)}", flush=True)
+            terminal.phase(f"Preparing rescue tools: {', '.join(missing)}")
             prepare_rescue()
             if missing := missing_dependencies(args.layout, target):
                 raise ValueError(f"native preparation incomplete: {', '.join(missing)}")
         install(args, disks, network, files, key, hashed, target)
+        terminal.phase("Checking installed boot files")
         verify_installation(args.layout, [path for path, _ in disks], target)
     print(
         f"Installer finished. {next_boot}, then connect with:\n"
@@ -583,11 +701,9 @@ def entry_point() -> None:
         signal.signal(sig, interrupted)
     try:
         main()
-    except (
-        ValueError,
-        OSError,
-        subprocess.SubprocessError,
-        EOFError,
-        KeyboardInterrupt,
-    ) as exc:
+    except KeyboardInterrupt:
+        sys.exit("Installation stopped by operator.")
+    except EOFError:
+        sys.exit("Installation stopped because input ended.")
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(f"Installation stopped: {exc}")

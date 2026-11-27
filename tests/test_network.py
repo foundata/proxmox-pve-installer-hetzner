@@ -249,7 +249,6 @@ def test_guide_repairs_network_with_rescue_inventory(
             "admin@example.org",
             "guest-subnet",
             "203.0.113.0/24",
-            "guest-subnet",
             "10.0.0.0/24",
             "pin-nic",
             f"{SPARE}=nic0",
@@ -266,7 +265,6 @@ def test_guide_repairs_network_with_rescue_inventory(
     guidance.complete_options(
         args,
         interactive=True,
-        layouts=("zfs-mirror",),
         disk_inventory=lambda: [],
         nic_inventory=net.nic_inventory,
         validate_network=lambda: net.network_config(
@@ -277,7 +275,7 @@ def test_guide_repairs_network_with_rescue_inventory(
     assert args.email == "admin@example.org"
     assert args.pin_nic == [f"{SPARE}=nic0"]
     assert args.guest_subnet == "10.10.10.0/24"
-    output = capsys.readouterr().out
+    output = capsys.readouterr().err
     for diagnostic in (
         "RFC 1918",
         f"enp2s0: {SPARE}",
@@ -302,7 +300,6 @@ def test_guide_can_correct_a_pin_from_the_answer_file(
     guidance.complete_options(
         args,
         interactive=True,
-        layouts=("zfs-mirror",),
         disk_inventory=lambda: [],
         nic_inventory=net.nic_inventory,
         validate_network=lambda: net.network_config(

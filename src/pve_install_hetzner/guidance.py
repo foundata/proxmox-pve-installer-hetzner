@@ -4,14 +4,15 @@
 """Collect rescue installer settings and keep root credentials off the command line."""
 
 import argparse
-import getpass
 import ipaddress
+import os
 import re
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from . import terminal
 from .answer_files import field_name
 from .hetzner_network import (
     NetworkOptionError,
@@ -19,7 +20,7 @@ from .hetzner_network import (
     parse_nic_pin,
     validate_interface_name,
 )
-from .storage import DEFAULT_LAYOUT, validate_disk_count
+from .storage import DEFAULT_LAYOUT, LAYOUTS, validate_disk_count
 
 type Inventory = Callable[[], Sequence[tuple[str, str]]]
 
@@ -41,12 +42,10 @@ def _validate_identity(field: str, value: str) -> None:
         raise ValueError("enter a notification email address")
 
 
-def _option(
-    name: str, value: str, choices: dict[str, Sequence[str]]
-) -> str | Path | list[str] | None:
+def _option(name: str, value: str) -> str | Path | list[str] | None:
     """Parse and validate an optional setting entered in the guide."""
-    if name in choices and value not in choices[name]:
-        raise ValueError("choose one of " + ", ".join(choices[name]))
+    if name in _CHOICES and value not in _CHOICES[name]:
+        raise ValueError("choose one of " + ", ".join(_CHOICES[name]))
     if name == "timezone":
         zoneinfo = Path("/usr/share/zoneinfo")
         zone = zoneinfo / value
@@ -72,6 +71,69 @@ def _option(
     return value
 
 
+_LABELS = {
+    "fqdn": "Fully qualified hostname",
+    "email": "Notification email",
+    "ssh_key": "Root SSH public key",
+    "credential": "Root credential source",
+    "disk": "Installation disks (in order)",
+    "layout": "Storage layout",
+    "target_firmware": "Disk boot mode",
+    "iso": "Installation ISO",
+    "uplink_name": "Public uplink name",
+    "pin_nic": "Additional NIC pins",
+    "guest_subnet": "Guest IPv4 subnet",
+    "guest_ipv6": "Routed guest IPv6 prefix",
+    "timezone": "Timezone",
+    "repository": "Package repository",
+}
+_CHOICES = {
+    "layout": tuple(LAYOUTS),
+    "target_firmware": ("auto", "bios", "uefi"),
+    "repository": ("enterprise", "no-subscription"),
+}
+
+
+def _choose_timezone(current: str) -> str:
+    """Search the local country timezone table used by the Proxmox installer."""
+    names = {"UTC"}
+    with Path("/usr/share/zoneinfo/zone.tab").open(encoding="utf-8") as table:
+        for line in table:
+            if line.strip() and not line.lstrip().startswith("#"):
+                names.add(line.split()[2])
+
+    terminal.tell("Use a timezone such as Europe/Berlin or America/New_York.")
+    terminal.tell(
+        "Type a city or region to search, or ? to list all. Press Enter to keep the current zone."
+    )
+    followup = True
+    while True:
+        query = terminal.ask(f"Timezone [{current}]", followup=followup).strip()
+        if not query:
+            return current
+        if query in names:
+            return query
+        term = query.casefold().replace(" ", "_")
+        matches = sorted(
+            (name for name in names if query == "?" or term in name.casefold()),
+            key=lambda name: (name != current, name),
+        )
+        if matches:
+            rows = [terminal.Row(name, name) for name in matches]
+            rows.append(terminal.Row("back", "Search again"))
+            selected = terminal.choose(
+                "Choose a timezone",
+                rows,
+                matches[0],
+                followup=True,
+            )
+            if selected != "back":
+                return selected
+        else:
+            terminal.problem("No matching timezone. Try a city such as Berlin.")
+        followup = False
+
+
 def _display_setting(args: argparse.Namespace, name: str) -> str:
     if name == "ssh_key":
         return str(
@@ -90,42 +152,67 @@ def _display_setting(args: argparse.Namespace, name: str) -> str:
     return str(value or ("download" if name == "iso" else "none"))
 
 
-def _edit_options(
+def _edit_credential(args: argparse.Namespace) -> None:
+    rows = [
+        terminal.Row("prompt", "Prompt at installation"),
+        terminal.Row("hash", "Read a Linux crypt hash from a file or stdin"),
+        terminal.Row("file", "Read a plaintext password from a file or stdin"),
+    ]
+    current = (
+        "hash"
+        if args.root_password_hash_file
+        else "file"
+        if args.root_password_file
+        else "prompt"
+    )
+    choice = terminal.choose("Root credential source", rows, current, followup=True)
+    path = None
+    if choice != "prompt":
+        previous = (
+            args.root_password_hash_file
+            if choice == "hash"
+            else args.root_password_file
+        )
+        while True:
+            value = terminal.ask(
+                "Credential file path (or - for stdin)",
+                default=str(previous or ""),
+                followup=True,
+            ).strip()
+            if value:
+                path = Path(value)
+                break
+            terminal.problem("Enter a credential file path or - for standard input.")
+    args.root_password_hash_file = path if choice == "hash" else None
+    args.root_password_file = path if choice == "file" else None
+
+
+def edit_settings(
     args: argparse.Namespace,
-    choices: dict[str, Sequence[str]],
     nic_inventory: Callable[[], str] | None,
     validate_network: Callable[[], object] | None,
     disk_inventory: Inventory,
 ) -> None:
-    """Review and edit the effective answer-file settings."""
-    by_flag = {
-        name.replace("_", "-"): name
-        for group in _OPTION_GROUPS.values()
-        for name in group
-    }
+    """Review grouped defaults. Keep a failed edit at the field until corrected."""
     while True:
+        rows = [terminal.Row("continue", "Continue with these settings")]
         for group, names in _OPTION_GROUPS.items():
-            print(f"{group}:")
-            for option in names:
-                print(f"  {option.replace('_', '-')}  {_display_setting(args, option)}")
-        flag = input("Option to edit (Enter to accept): ").strip()
-        if not flag:
+            for name in names:
+                shown = _display_setting(args, name)
+                rows.append(terminal.Row(name, f"{_LABELS[name]:24} {shown}", group))
+        name = terminal.choose("Installation settings", rows, "continue")
+        if name == "continue":
             try:
                 if validate_network:
                     validate_network()
             except NetworkOptionError as exc:
-                print(
-                    f"{exc}. Edit "
-                    + " or ".join(field_name(option) for option in exc.options)
+                terminal.problem(
+                    f"{exc}. Edit " + " or ".join(_LABELS[n] for n in exc.options)
                 )
                 continue
             return
-        name = by_flag.get(flag)
-        if not name:
-            print("Choose a setting from the list.")
-            continue
         if name == "disk":
-            selected = _select_disks(args.layout, disk_inventory)
+            selected = select_disks(args.layout, disk_inventory, args.disk or ())
             if selected is not None:
                 args.disk = selected
             continue
@@ -133,69 +220,80 @@ def _edit_options(
             _prompt_public_key(args)
             continue
         if name == "credential":
-            source = input("Credential source (prompt, hash, file): ").strip()
-            if source not in ("prompt", "hash", "file"):
-                print("Choose prompt, hash or file.")
-                continue
-            path = None
-            if source != "prompt":
-                entered = input("Credential file path (or - for stdin): ").strip()
-                if not entered:
-                    print("Enter a credential file path.")
-                    continue
-                path = Path(entered)
-            args.root_password_hash_file = path if source == "hash" else None
-            args.root_password_file = path if source == "file" else None
+            _edit_credential(args)
             continue
-        hint = ", ".join(choices.get(name, ()))
-        if name == "pin_nic":
-            if nic_inventory:
-                print(nic_inventory())
-            hint = "space-separated MAC=NAME mappings, empty for none"
-        if name in ("guest_ipv6", "iso"):
-            hint = "empty for default"
-        value = input(f"{flag}{f' ({hint})' if hint else ''}: ").strip()
-        try:
-            if name in ("fqdn", "email"):
-                _validate_identity(name, value)
-                setattr(args, name, value)
+        if name == "timezone":
+            args.timezone = _choose_timezone(args.timezone)
+            continue
+        followup = name != "layout"
+        if name == "pin_nic" and nic_inventory:
+            terminal.tell(nic_inventory())
+            followup = False
+        current = getattr(args, name)
+        previous = (
+            " ".join(current) if isinstance(current, list) else str(current or "")
+        )
+        hints = {
+            "pin_nic": "space-separated MAC=NAME mappings",
+            "guest_subnet": "IPv4 CIDR, e.g. 10.20.0.0/24",
+            "guest_ipv6": "IPv6 prefix",
+            "iso": "path in rescue",
+        }
+        while True:
+            if name in _CHOICES:
+                values = [
+                    terminal.Row(v, LAYOUTS[v] if name == "layout" else v)
+                    for v in _CHOICES[name]
+                ]
+                value = terminal.choose(
+                    _LABELS[name], values, previous, followup=followup
+                )
             else:
-                setattr(args, name, _option(name, value, choices))
-        except ValueError as exc:
-            print(exc)
+                hint = hints.get(name, "")
+                if name in ("pin_nic", "guest_ipv6", "iso"):
+                    hint += ", enter - to clear"
+                label = f"{_LABELS[name]} ({hint})" if hint else _LABELS[name]
+                value = terminal.ask(label, default=previous, followup=followup).strip()
+                if value == "-" and name in ("pin_nic", "guest_ipv6", "iso"):
+                    value = ""
+            try:
+                if name in ("fqdn", "email"):
+                    _validate_identity(name, value)
+                    parsed: str | Path | list[str] | None = value
+                else:
+                    parsed = _option(name, value)
+                if isinstance(parsed, Path) and (
+                    not parsed.is_file() or not os.access(parsed, os.R_OK)
+                ):
+                    raise ValueError(f"unreadable local ISO: {parsed}")
+                setattr(args, name, parsed)
+            except ValueError as exc:
+                terminal.problem(str(exc))
+                followup = False
+                continue
+            break
 
 
-def _select_disks(layout: str, inventory: Inventory) -> list[str] | None:
-    """Choose numbered whole disks explicitly in the order they will be attached."""
+def select_disks(
+    layout: str, inventory: Inventory, previous: Sequence[str]
+) -> list[str] | None:
     disks = inventory()
     if not disks:
         raise ValueError("no eligible installation disks found")
-    for index, (path, details) in enumerate(disks, 1):
-        print(f"  {index}. {path}  {details}")
-    while True:
-        entries = input(
-            f"Disk numbers for {layout}, in order, or 'back' to review settings: "
-        ).split()
-        if entries == ["back"]:
-            return None
-        try:
-            if not entries or any(
-                not entry.isascii() or not entry.isdecimal() for entry in entries
-            ):
-                raise ValueError("enter disk numbers from the list")
-            numbers = [int(entry) for entry in entries]
-            if len(set(numbers)) != len(numbers) or any(
-                not 1 <= n <= len(disks) for n in numbers
-            ):
-                raise ValueError("choose distinct disk numbers from the list")
-            validate_disk_count(layout, len(numbers))
-        except ValueError as exc:
-            print(exc)
-            continue
-        return [disks[n - 1][0] for n in numbers]
+    rows = [terminal.Row(path, details, detail=path) for path, details in disks]
+    present = {row.key for row in rows}
+    initial = [key for key in previous if key in present]
+    if len(initial) != len(previous):
+        terminal.problem("The disk inventory changed. Review the available disks.")
+    return terminal.disks(
+        f"Select installation disks for {LAYOUTS[layout]}",
+        rows,
+        initial,
+        lambda n: validate_disk_count(layout, n),
+    )
 
 
-def read_public_key(args: argparse.Namespace) -> str:
+def read_public_key(args: argparse.Namespace, *, announce: bool = False) -> str:
     """Validate one OpenSSH public key and discard its optional comment."""
     contents: str = args.ssh_public_key or ""
     if args.ssh_key:
@@ -204,6 +302,10 @@ def read_public_key(args: argparse.Namespace) -> str:
         except (OSError, UnicodeError):
             raise ValueError("cannot read the OpenSSH public key file") from None
     contents = contents.strip()
+    if re.match(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", contents):
+        raise ValueError(
+            "This is a private key. Use the public .pub file from your workstation."
+        )
     fields = contents.split(maxsplit=2)
     if len(fields) < 2 or len(contents.splitlines()) != 1:
         raise ValueError("supply one OpenSSH public key")
@@ -212,10 +314,10 @@ def read_public_key(args: argparse.Namespace) -> str:
     key = " ".join(fields[:2])
     try:
         result = subprocess.run(
-            ["ssh-keygen", "-lf", "-"],
+            ["ssh-keygen", "-E", "sha256", "-lf", "-"],
             input=key + "\n",
             text=True,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=10,
             check=False,
@@ -227,26 +329,44 @@ def read_public_key(args: argparse.Namespace) -> str:
         ) from None
     if result.returncode:
         raise ValueError("ssh-keygen could not read this OpenSSH public key")
+    if announce:
+        fingerprint = result.stdout.split()[1]
+        terminal.phase(f"Verified SSH key {fields[0]} {fingerprint}")
     return key
 
 
 def _prompt_public_key(args: argparse.Namespace) -> None:
-    """Retry malformed input before continuing to the disk and network settings."""
+    rows = [
+        terminal.Row("paste", "Paste a public key"),
+        terminal.Row("file", "Read a public key file from rescue"),
+    ]
     while True:
-        entered = input("OpenSSH public key or public key file: ").strip()
-        args.ssh_public_key = entered
+        method = terminal.choose(
+            "SSH key for root login on the installed Proxmox host", rows, "paste"
+        )
         args.ssh_key = None
-        fields = entered.split(maxsplit=1)
-        if len(fields) < 2 or not fields[0].startswith(("ssh-", "ecdsa-", "sk-")):
-            try:
-                args.ssh_key = Path(entered).expanduser()
-            except RuntimeError:
-                print("Cannot expand the home directory in that public key path.")
-                continue
+        args.ssh_public_key = None
         try:
-            key = read_public_key(args)
+            if method == "paste":
+                terminal.tell("")
+                terminal.tell(
+                    "On your workstation, run cat ~/.ssh/id_ed25519.pub or open your chosen .pub file."
+                )
+                terminal.tell("Copy the entire line, paste it here, then press Enter.")
+                args.ssh_public_key = terminal.ask("Public key", followup=True)
+            else:
+                path = terminal.ask(
+                    "Path to the public key file in rescue", followup=True
+                ).strip()
+                try:
+                    args.ssh_key = Path(path).expanduser()
+                except RuntimeError:
+                    raise ValueError(
+                        "Cannot expand the home directory in that path."
+                    ) from None
+            key = read_public_key(args, announce=True)
         except ValueError as exc:
-            print(exc)
+            terminal.problem(str(exc))
             continue
         args.ssh_public_key = None if args.ssh_key else key
         return
@@ -256,7 +376,6 @@ def complete_options(
     args: argparse.Namespace,
     *,
     interactive: bool,
-    layouts: Sequence[str],
     disk_inventory: Inventory,
     nic_inventory: Callable[[], str] | None = None,
     validate_network: Callable[[], object] | None = None,
@@ -285,11 +404,6 @@ def complete_options(
         "timezone": "UTC",
         "repository": "no-subscription",
     }
-    choices = {
-        "layout": layouts,
-        "target_firmware": ("auto", "bios", "uefi"),
-        "repository": ("enterprise", "no-subscription"),
-    }
     for name, default in defaults.items():
         value = getattr(args, name)
         if value is None:
@@ -298,7 +412,7 @@ def complete_options(
             for pin in value:
                 parse_nic_pin(pin)
         else:
-            _option(name, str(value), choices)
+            _option(name, str(value))
     for field, label in (
         ("fqdn", "Fully qualified hostname"),
         ("email", "Notification email"),
@@ -307,41 +421,31 @@ def complete_options(
             _validate_identity(field, getattr(args, field))
             continue
         while True:
-            entered = input(f"{label}: ").strip()
+            entered = terminal.ask(label).strip()
             try:
                 _validate_identity(field, entered)
             except ValueError as exc:
-                print(exc)
+                terminal.problem(str(exc))
                 continue
             setattr(args, field, entered)
             break
     if not (args.ssh_public_key or args.ssh_key):
         _prompt_public_key(args)
-    if interactive:
+    if interactive and missing:
         while True:
-            _edit_options(
-                args, choices, nic_inventory, validate_network, disk_inventory
-            )
+            edit_settings(args, nic_inventory, validate_network, disk_inventory)
             if args.disk:
                 try:
                     validate_disk_count(args.layout, len(args.disk))
                 except ValueError as exc:
-                    print(str(exc))
+                    terminal.problem(str(exc))
                 else:
                     break
-            selected = _select_disks(args.layout, disk_inventory)
+            selected = select_disks(args.layout, disk_inventory, args.disk or ())
             if selected:
                 args.disk = selected
                 break
     validate_disk_count(args.layout, len(args.disk))
-
-
-def confirm_continue() -> bool:
-    """Ask whether to advance past the preview, defaulting to a safe exit."""
-    return input("Continue with this installation? [y/N] ").strip().lower() in (
-        "y",
-        "yes",
-    )
 
 
 def _credential_line(file: Path) -> str:
@@ -392,8 +496,9 @@ def password_hash(args: argparse.Namespace) -> str:
             raise ValueError(
                 f"provide {field_name('root_password_hash_file')} or {field_name('root_password_file')}"
             )
-        password = getpass.getpass("New root password for Proxmox PAM login: ")
-        if password != getpass.getpass("Confirm new password: "):
+        terminal.heading("Root password for Proxmox PAM login")
+        password = terminal.ask("New root password", hidden=True)
+        if password != terminal.ask("Confirm new password", hidden=True):
             raise ValueError("root passwords must match")
     if len(password) < 8:
         raise ValueError("root password must contain at least eight characters")

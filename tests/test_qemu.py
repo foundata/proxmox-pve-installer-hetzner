@@ -68,7 +68,7 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installatio
         ),
     ]
     network = NetworkPlan(
-        NetworkPort("eno1", "02:00:00:00:00:01", "nic0"), (), "192.0.2.1", "", ""
+        NetworkPort("eno1", "02:00:00:00:00:01", "nic0"), (), "192.0.2.1", "", "", ()
     )
     events = Mock()
     vm = MagicMock()

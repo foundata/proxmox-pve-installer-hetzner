@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 from .storage import ZFS_RAID, validate_disk_count
+from .terminal import phase
 
 BIOS_PARTITION = "21686148-6449-6e6f-744e-656564454649"
 ESP_PARTITION = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
@@ -153,7 +154,7 @@ def pin_root_pool(disks: list[Path], target_firmware: str) -> None:
             if subprocess.check_output(cmd, timeout=30) != updated:
                 raise ValueError(f"failed to verify boot entry in {esp} {entry}")
     loader = "UEFI fallback loader" if target_firmware == "uefi" else "BIOS bootstrap"
-    print(
+    phase(
         f"Verified {loader} for ZFS pool {members[0][1]} on {', '.join(map(str, disks))}."
     )
 
@@ -253,6 +254,6 @@ def verify_installation(layout: str, disks: list[Path], target_firmware: str) ->
             [grub[0], "--length=1", *grub[1:], path], timeout=30
         ):
             raise ValueError(f"empty boot file {path} on {disk}")
-    print(
+    phase(
         f"Verified {target_firmware.upper()} GRUB, kernel and initramfs on {disk} ({layout}/LVM)."
     )

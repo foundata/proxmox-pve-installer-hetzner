@@ -13,7 +13,6 @@ import pytest
 
 from pve_install_hetzner import guidance
 from pve_install_hetzner.answer_files import field_name, load_answers
-from pve_install_hetzner.storage import LAYOUTS
 
 DISKS = [
     ("/dev/disk/by-id/wwn-1", "SSD SN1 250 GB"),
@@ -35,7 +34,6 @@ def guide(args: argparse.Namespace, *, interactive: bool = True) -> None:
     guidance.complete_options(
         args,
         interactive=interactive,
-        layouts=tuple(LAYOUTS),
         disk_inventory=lambda: DISKS,
         nic_inventory=lambda: "rescue2 02:00:00:00:00:03 (unpinned)",
     )
@@ -48,11 +46,14 @@ def test_guidance_edits_supplied_values_and_requires_disk_selection(
     entries = [
         "bad",
         "ops@example.org",
+        "",
         KEY,
         "target-firmware",
         "uefi",
         "timezone",
-        "Europe/Berlin",
+        "UTCjj",
+        "bErLiN",
+        "",
         "pin-nic",
         "02:00:00:00:00:03=nic1",
         "",
@@ -72,10 +73,32 @@ def test_guidance_edits_supplied_values_and_requires_disk_selection(
     assert args.timezone == "Europe/Berlin"
     assert args.pin_nic == ["02:00:00:00:00:03=nic1"]
     assert args.disk == [DISKS[1][0], DISKS[0][0]]
-    preview = capsys.readouterr().out
+    preview = capsys.readouterr().err
     assert "SSD SN1 250 GB" in preview
-    assert "rescue2 02:00:00:00:00:03 (unpinned)" in preview
-    assert "target-firmware  uefi" in preview
+    assert (
+        "! No matching timezone. Try a city such as Berlin.\n\n\n? Timezone [UTC]"
+        in preview
+    )
+    assert (
+        "none\nrescue2 02:00:00:00:00:03 (unpinned)\n\n\n? Additional NIC pins"
+        in preview
+    )
+    assert "Disk boot mode" in preview and "uefi" in preview
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        ([""], "UTC"),
+        (["America/New_York"], "America/New_York"),
+        (["New York", ""], "America/New_York"),
+        (["?", "back", "Europe", "Europe/Berlin"], "Europe/Berlin"),
+        (["?", ""], "UTC"),
+    ],
+)
+def test_timezone_editor(answers: list[str], expected: str) -> None:
+    with patch("builtins.input", side_effect=answers):
+        assert guidance._choose_timezone("UTC") == expected
 
 
 def test_revise_layout_from_disk_prompt(tmp_path: Path) -> None:
@@ -85,6 +108,7 @@ def test_revise_layout_from_disk_prompt(tmp_path: Path) -> None:
     entries = [
         "bad_host",
         "node.example.org",
+        "file",
         str(public),
         "",
         "1",
@@ -114,7 +138,6 @@ def test_complete_noninteractive_answers_need_no_questions_or_inventory() -> Non
         guidance.complete_options(
             args,
             interactive=False,
-            layouts=tuple(LAYOUTS),
             disk_inventory=never,
             nic_inventory=never,
         )
@@ -217,21 +240,25 @@ def test_interactive_password_confirmation() -> None:
         guidance.password_hash(settings())
 
 
-def test_decline_by_default() -> None:
-    with patch("builtins.input", return_value=""):
-        assert not guidance.confirm_continue()
-
-
 def test_retry_pasted_key_and_file_before_disk_selection(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     public = tmp_path / "admin.pub"
     public.write_text("ssh-ed25519 not-a-key", encoding="utf-8")
     args = settings(fqdn="pve.example.org", email="ops@example.org")
-    entries = ["ssh-ed25519 typo", str(public), KEY + " valid comment", "", "1 2"]
+    entries = [
+        "",
+        "ssh-ed25519 typo",
+        "file",
+        str(public),
+        "",
+        KEY + " valid comment",
+        "",
+        "1,2",
+    ]
     with patch("builtins.input", side_effect=entries):
         guide(args)
-    preview = capsys.readouterr().out
+    preview = capsys.readouterr().err
     assert preview.count("ssh-keygen could not read") == 2
     assert preview.index("ssh-keygen could not read") < preview.index("SSD SN1")
     assert args.ssh_public_key == KEY
@@ -243,11 +270,11 @@ def test_missing_key_tool_stops_guide_after_one_prompt(
     monkeypatch.setenv("PATH", str(tmp_path))
     args = settings(fqdn="pve.example.org", email="ops@example.org")
     with (
-        patch("builtins.input", side_effect=[KEY]) as prompt,
+        patch("builtins.input", side_effect=["", KEY]) as prompt,
         pytest.raises(FileNotFoundError) as error,
     ):
         guide(args)
-    prompt.assert_called_once()
+    assert prompt.call_count == 2
     assert "ssh-keygen" in str(error.value) and "pve-install-hetzner prepare" in str(
         error.value
     )
@@ -281,6 +308,76 @@ def test_missing_openssl_reports_prepare_and_preserves_hash_workflow(
     assert HASH not in str(error.value) + captured.out + captured.err
 
 
+def test_keyboard_disk_order_after_toggle_and_revisit() -> None:
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input.defaults import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    from pve_install_hetzner import terminal
+
+    up, down = "\x1b[A", "\x1b[B"
+    with (
+        create_pipe_input() as pipe,
+        create_app_session(input=pipe, output=DummyOutput()),
+        patch.object(terminal, "keyboard", return_value=True),
+        patch.object(terminal, "create_output", return_value=DummyOutput()),
+    ):
+        # Enter with too few disks, then remove and reselect the first member.
+        pipe.send_text(" " + "\r" + down + " " + up + "  " + "\r")
+        result = guidance.select_disks("zfs-mirror", lambda: DISKS, [])
+        assert result == [DISKS[1][0], DISKS[0][0]]
+        pipe.send_text("\r")
+        assert guidance.select_disks("zfs-mirror", lambda: DISKS, result) == result
+        pipe.send_text("\x1b")
+        assert guidance.select_disks("zfs-mirror", lambda: DISKS, result) is None
+
+
+def test_private_key_paste_does_not_leak_into_errors(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    secret = "-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-material\n-----END OPENSSH PRIVATE KEY-----"
+    args = settings(fqdn="pve.example.net", email="ops@example.org")
+    with patch("builtins.input", side_effect=["", secret, "", KEY, "", "2, 1"]):
+        guide(args)
+    result = capsys.readouterr()
+    assert not result.out
+    assert "This is a private key" in result.err
+    lines = result.err.splitlines()
+    verified = next(
+        i
+        for i, line in enumerate(lines)
+        if line.startswith("» Verified SSH key ssh-ed25519 SHA256:")
+    )
+    assert lines[verified + 1 : verified + 4] == ["", "", "? Installation settings"]
+    assert "secret-material" not in result.err and KEY not in result.err
+    assert args.disk == [DISKS[1][0], DISKS[0][0]]
+
+
+def test_plain_prompt_separates_question_input_and_next_message(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from pve_install_hetzner import terminal
+
+    def enter(_prompt: str) -> str:
+        assert capsys.readouterr().err.endswith(
+            "(developed by foundata)\n"
+            "Preview the installation settings. This command is read-only.\n\n\n"
+            "? Guest IPv4 subnet [10.20.0.0/24]\n"
+        )
+        return ""
+
+    with (
+        patch.object(terminal, "keyboard", return_value=False),
+        patch("builtins.input", side_effect=enter),
+    ):
+        terminal.welcome(preview=True)
+        assert (
+            terminal.ask("Guest IPv4 subnet", default="10.20.0.0/24") == "10.20.0.0/24"
+        )
+    terminal.tell("Next step")
+    assert capsys.readouterr().err == "Next step\n"
+
+
 def test_edit_file_identity_key_disks_and_credential_reference(tmp_path: Path) -> None:
     public = tmp_path / "new.pub"
     public.write_text(KEY, encoding="utf-8")
@@ -301,6 +398,7 @@ def test_edit_file_identity_key_disks_and_credential_reference(tmp_path: Path) -
         "email",
         "new@example.org",
         "ssh-key",
+        "file",
         str(public),
         "disk",
         "2 1",
@@ -313,7 +411,8 @@ def test_edit_file_identity_key_disks_and_credential_reference(tmp_path: Path) -
         patch("builtins.input", side_effect=edits),
         patch.object(guidance, "_credential_line", side_effect=AssertionError),
     ):
-        guide(args)
+        guide(args, interactive=False)
+        guidance.edit_settings(args, None, None, lambda: DISKS)
     assert (args.fqdn, args.email) == ("after.example.org", "new@example.org")
     assert args.ssh_key == public and args.ssh_public_key is None
     assert args.disk == [DISKS[1][0], DISKS[0][0]]
