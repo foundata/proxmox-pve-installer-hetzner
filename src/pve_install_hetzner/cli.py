@@ -723,8 +723,9 @@ def main() -> None:
             "Install verifies the source ISO and available workspace before using the disks."
         )
         if args.save_answer_file:
-            save_answers(args, args.save_answer_file)
-            print(f"Saved the reviewed answers to {args.save_answer_file}")
+            destination = args.save_answer_file.absolute()
+            save_answers(args, destination)
+            print(f"Saved the reviewed answers to {destination}")
         return
     with open("/run/lock/pve-rescue-install.lock", "a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

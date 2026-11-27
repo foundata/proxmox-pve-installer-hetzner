@@ -9,7 +9,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import override
 from unittest.mock import Mock, patch
@@ -141,16 +141,18 @@ class FirmwareCliTest(unittest.TestCase):
         output = self.answer_path.with_name("reviewed.toml")
         answers = ["settings", "timezone", "Europe/Berlin", "", "finish"]
         with (
+            chdir(output.parent),
             patch.object(sys.stdin, "isatty", return_value=True),
             patch("builtins.input", side_effect=answers),
             patch.object(installer, "password_hash", side_effect=AssertionError),
         ):
-            self.cli(
+            result = self.cli(
                 "plan",
                 'host.timezone = "UTC"',
                 'access.root-password-hash-file = "missing.hash"',
-                save_to=output,
+                save_to=Path(output.name),
             )
+        self.assertIn(f"Saved the reviewed answers to {output}", result.splitlines())
         with output.open("rb") as saved:
             data = tomllib.load(saved)
         self.assertEqual(data["host"]["timezone"], "Europe/Berlin")
