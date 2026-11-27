@@ -1,0 +1,367 @@
+# SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Install and cold boot disposable disk images under KVM on a prepared rescue host."""
+
+import argparse
+import json
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+from pve_install_hetzner import cli, pve_boot
+from pve_install_hetzner import hetzner_network as net
+from pve_install_hetzner.storage import (
+    validate_disk_count,
+    validate_layout,
+    virtio_disk_name,
+)
+
+DISK_COUNT = {
+    "ext4": 1,
+    "xfs": 1,
+    "zfs-single": 1,
+    "zfs-mirror": 2,
+    "zfs-stripe": 2,
+    "zfs-raid10": 4,
+    "zfs-raidz1": 3,
+    "zfs-raidz2": 4,
+    "zfs-raidz3": 5,
+}
+WAN = "52:54:00:98:44:01"
+SPARE = "52:54:00:98:44:02"
+
+
+def virtual_network(work: Path, uplink_name: str) -> net.NetworkPlan:
+    """Render the installed network for QEMU user-mode networking."""
+    links = []
+    for name, mac in (("enp1s0", WAN), ("enp2s0", SPARE)):
+        (work / name / "device").mkdir(parents=True)
+        links.append(
+            {
+                "ifname": name,
+                "link_type": "ether",
+                "address": mac,
+                "addr_info": [
+                    {
+                        "local": "10.0.2.15",
+                        "prefixlen": 24,
+                        "family": "inet",
+                        "scope": "global",
+                    }
+                ]
+                if mac == WAN
+                else [],
+            }
+        )
+    output = {
+        ("address", "show"): links,
+        ("-4", "route", "show", "default"): [{"dev": "enp1s0", "gateway": "10.0.2.2"}],
+        ("-6", "route", "show", "default"): [],
+    }
+    with (
+        patch.object(net, "SYS_CLASS_NET", work),
+        patch.object(
+            net, "ip_output", side_effect=lambda *args: json.dumps(output[args])
+        ),
+    ):
+        return net.network_config(
+            "192.168.20.0/24", None, uplink_name, [f"{SPARE}=storage0"]
+        )
+
+
+def create_disks(work: Path, count: int, sector_size: int) -> list[cli.TargetDisk]:
+    """Allocate fresh sparse images in a private directory created by this test."""
+    disks = []
+    for index in range(count):
+        disk = work / f"disk{index}.raw"
+        with disk.open("xb") as new:
+            new.truncate(20 * cli.GIB)
+        node: cli.DiskNode = {
+            "name": virtio_disk_name(index),
+            "type": "disk",
+            "size": disk.stat().st_size,
+            "ro": False,
+            "model": "QEMU disk",
+            "serial": f"test{index}",
+            "wwn": None,
+            "diskseq": index + 1,
+            "log-sec": sector_size,
+            "phy-sec": sector_size,
+            "mountpoints": [],
+        }
+        disks.append((disk, node))
+    return disks
+
+
+def check_pool(status: str, layout: str, disk_count: int) -> None:
+    """Check the number of healthy leaves and native vdev groupings in rpool."""
+    entries = re.findall(r"^\s*(\S+)\s+ONLINE\s+\d+\s+\d+\s+\d+\s*$", status, re.M)
+    groups = [
+        name for name in entries if re.fullmatch(r"(mirror|raidz[123])-\d+", name)
+    ]
+    expected = {
+        "zfs-mirror": ["mirror-0"],
+        "zfs-raid10": [f"mirror-{index}" for index in range(disk_count // 2)],
+        "zfs-raidz1": ["raidz1-0"],
+        "zfs-raidz2": ["raidz2-0"],
+        "zfs-raidz3": ["raidz3-0"],
+    }.get(layout, [])
+    if (
+        not entries
+        or entries[0] != "rpool"
+        or groups != expected
+        or len(entries) - len(groups) - 1 != disk_count
+    ):
+        raise ValueError(f"unexpected {layout} topology:\n{status}")
+
+
+def cold_boot(
+    work: Path,
+    disks: list[Path],
+    layout: str,
+    firmware: str,
+    key: Path,
+    sector_size: int,
+    uplink_name: str,
+) -> None:
+    """Boot only installed disks with fresh firmware and verify the system over SSH."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    # Reverse NIC order to exercise hardware-address pinning across a topology change.
+    command: list[str | Path] = [
+        "qemu-system-x86_64",
+        "-enable-kvm",
+        "-cpu",
+        "host",
+        "-machine",
+        "q35",
+        "-m",
+        "3072",
+        "-smp",
+        "2",
+        "-no-reboot",
+        "-nographic",
+        "-monitor",
+        "none",
+        "-netdev",
+        "hubport,id=spare,hubid=1",
+        "-device",
+        f"virtio-net-pci,netdev=spare,mac={SPARE}",
+        "-netdev",
+        f"user,id=wan,restrict=on,hostfwd=tcp:127.0.0.1:{port}-10.0.2.15:22",
+        "-device",
+        f"virtio-net-pci,netdev=wan,mac={WAN}",
+    ]
+    if firmware == "uefi":
+        variables = work / "fresh-vars.fd"
+        shutil.copyfile(cli.OVMF_VARS, variables)
+        command += [
+            "-drive",
+            f"if=pflash,format=raw,readonly=on,file={cli.OVMF_CODE}",
+            "-drive",
+            f"if=pflash,format=raw,file={variables}",
+        ]
+    for index, disk in enumerate(disks):
+        command += [
+            "-drive",
+            f"file={disk},if=none,id=d{index},format=raw,cache=none",
+            "-device",
+            f"virtio-blk-pci,drive=d{index},logical_block_size={sector_size},physical_block_size={sector_size}",
+        ]
+
+    ssh = [
+        "ssh",
+        "-F",
+        "/dev/null",
+        "-oBatchMode=yes",
+        "-oIdentitiesOnly=yes",
+        "-oStrictHostKeyChecking=accept-new",
+        f"-oUserKnownHostsFile={work / 'known_hosts'}",
+        "-oConnectTimeout=2",
+        "-i",
+        str(key),
+        "-p",
+        str(port),
+        "root@127.0.0.1",
+    ]
+    serial = work / "boot.log"
+    with (
+        serial.open("wb") as console,
+        subprocess.Popen(command, stdout=console, stderr=console) as vm,
+    ):
+        try:
+            deadline = time.monotonic() + 300
+            while vm.poll() is None and time.monotonic() < deadline:
+                try:
+                    probe = subprocess.run(
+                        [*ssh, "true"], capture_output=True, timeout=5
+                    )
+                except subprocess.TimeoutExpired:
+                    continue
+                if probe.returncode == 0:
+                    break
+                time.sleep(2)
+            else:
+                raise ValueError(
+                    "SSH unavailable after cold boot:\n"
+                    + serial.read_bytes()[-4000:].decode(errors="replace")
+                )
+
+            checks = f"""set -eu
+test "$(cat /sys/block/vda/queue/logical_block_size)" = "{sector_size}"
+test "$(cat /sys/class/net/{uplink_name}/address)" = '{WAN}'
+test "$(cat /sys/class/net/storage0/address)" = '{SPARE}'
+test "$(basename "$(readlink /sys/class/net/{uplink_name}/master)")" = vmbr0
+test ! -e /sys/class/net/storage0/master
+test -z "$(ip -o address show dev storage0 scope global)"
+ip -4 route show default | grep -Fq 'via 10.0.2.2 dev vmbr0'
+ip -4 -o address show dev vmbr1 | grep -Fq '192.168.20.1/24'
+{"test -d" if firmware == "uefi" else "test ! -d"} /sys/firmware/efi
+test "$(findmnt -n -o FSTYPE /)" = '{"zfs" if layout.startswith("zfs-") else layout}'
+pveversion
+curl -kfsS --retry 20 --retry-connrefused --retry-delay 2 https://127.0.0.1:8006/ -o /dev/null
+"""
+            subprocess.run([*ssh, checks], check=True, timeout=120)
+            if layout.startswith("zfs-"):
+                status = subprocess.check_output(
+                    [*ssh, "zpool status rpool"], text=True, timeout=15
+                )
+                check_pool(status, layout, len(disks))
+        finally:
+            vm.terminate()
+            try:
+                vm.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                vm.kill()
+
+
+def run_case(
+    layout: str,
+    count: int,
+    firmware: str,
+    iso: Path,
+    parent: Path,
+    sector_size: int,
+    uplink_name: str,
+) -> None:
+    """Exercise production media creation, installation, verification and disk boot."""
+    with tempfile.TemporaryDirectory(dir=parent, prefix=f"{layout}-{firmware}-") as tmp:
+        work = Path(tmp)
+        disks = create_disks(work, count, sector_size)
+        paths = [disk for disk, _ in disks]
+        identities = [disk.stat() for disk in paths]
+
+        def image_targets(requested: list[str]) -> list[cli.TargetDisk]:
+            if requested != [str(disk) for disk in paths] or not all(
+                disk.is_file()
+                and not disk.is_symlink()
+                and disk.stat().st_ino == original.st_ino
+                for disk, original in zip(paths, identities, strict=True)
+            ):
+                raise ValueError(
+                    "test disk no longer matches a newly created regular file"
+                )
+            return disks
+
+        network = virtual_network(work, uplink_name)
+        args = argparse.Namespace(
+            layout=layout,
+            disk=list(map(str, paths)),
+            guest_subnet="192.168.20.0/24",
+            guest_ipv6=None,
+            uplink_name=uplink_name,
+            pin_nic=[f"{SPARE}=storage0"],
+            fqdn="pve.matrix.test",
+            email="root@example.org",
+            timezone="UTC",
+            repository="enterprise",
+            iso=iso,
+            unattended=True,
+        )
+        validate_layout(layout, disks, firmware)
+        key = work / "id_ed25519"
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
+            check=True,
+            timeout=10,
+        )
+        public_key = key.with_suffix(".pub").read_text().strip()
+        hashed = subprocess.check_output(
+            ["openssl", "passwd", "-6", "-stdin"],
+            input=secrets.token_urlsafe(32),
+            text=True,
+            timeout=10,
+        ).strip()
+        files = cli.target_files(
+            args, network.address, network.interfaces, network.sysctl
+        )
+        # Only the rescue hardware discovery is replaced with this disposable inventory.
+        with (
+            patch.object(cli, "target_disks", image_targets),
+            patch.object(cli, "network_config", return_value=network),
+        ):
+            cli.install(args, disks, network, files, public_key, hashed, firmware)
+        # Unlike a block device, a regular raw file cannot report its sector size.
+        native_output = pve_boot.output
+
+        def image_output(command: str, *args: str | Path) -> str:
+            if command == "sfdisk":
+                return native_output(command, "--sector-size", str(sector_size), *args)
+            return native_output(command, *args)
+
+        with patch.object(pve_boot, "output", image_output):
+            pve_boot.verify_installation(layout, paths, firmware)
+        cold_boot(work, paths, layout, firmware, key, sector_size, uplink_name)
+        print(
+            f"PASS {layout} {firmware} ({count} disks, {sector_size}-byte sectors, {uplink_name})",
+            flush=True,
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--iso", type=Path, required=True)
+    parser.add_argument("--work-dir", type=Path, default=Path("/root"))
+    parser.add_argument("--layout", choices=DISK_COUNT, action="append")
+    parser.add_argument("--firmware", choices=["bios", "uefi"], action="append")
+    parser.add_argument(
+        "--disk-count", type=int, help="override the disk count for one layout"
+    )
+    parser.add_argument("--sector-size", type=int, choices=(512, 4096), default=512)
+    parser.add_argument(
+        "--uplink-name", default="nic0", help="installed public interface name"
+    )
+    args = parser.parse_args()
+    if args.sector_size == 4096 and "bios" in (args.firmware or []):
+        parser.error("native 4K disks require UEFI")
+    firmwares = args.firmware or (
+        ["uefi"] if args.sector_size == 4096 else ["bios", "uefi"]
+    )
+    if args.disk_count is not None and len(args.layout or []) != 1:
+        parser.error("--disk-count requires exactly one --layout")
+    for layout in args.layout or DISK_COUNT:
+        count = args.disk_count if args.disk_count is not None else DISK_COUNT[layout]
+        validate_disk_count(layout, count)
+        for firmware in firmwares:
+            print(f"Installing {layout} in {firmware} mode", flush=True)
+            run_case(
+                layout,
+                count,
+                firmware,
+                args.iso.resolve(strict=True),
+                args.work_dir,
+                args.sector_size,
+                args.uplink_name,
+            )
+
+
+if __name__ == "__main__":
+    main()
