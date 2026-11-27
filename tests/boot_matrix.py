@@ -271,6 +271,7 @@ def cold_boot(
                 )
 
             checks = f"""set -eu
+test "$(systemctl show -p Result --value proxmox-first-boot-network-pre.service)" = success
 test "$(cat /sys/block/vda/queue/logical_block_size)" = "{sector_size}"
 test "$(cat /sys/class/net/{uplink_name}/address)" = '{WAN}'
 test "$(cat /sys/class/net/storage0/address)" = '{SPARE}'
