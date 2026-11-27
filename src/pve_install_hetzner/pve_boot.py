@@ -5,6 +5,7 @@
 
 import json
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -157,6 +158,61 @@ def pin_root_pool(disks: list[Path], target_firmware: str) -> None:
     )
 
 
+def lvm_boot_entry(config: str, disk: Path) -> tuple[str, list[str]]:
+    """Read the first native GRUB menuentry and its ordered boot files."""
+    lines = iter(config.splitlines())
+    error = f"invalid default Linux boot entry in GRUB on {disk}"
+    # The fresh native configuration boots top-level entry zero. Never skip
+    # a broken first entry to inspect a working entry in the advanced submenu.
+    for line in lines:
+        words = line.split()
+        if len(words) > 1 and words[0] == "set" and words[1].startswith("default="):
+            default = shlex.split(line, comments=True)[1].removeprefix("default=")
+            if default not in ("0", "${next_entry}"):
+                raise ValueError(f"{error}: unexpected default selector {default}")
+        if words[:1] in (["menuentry"], ["submenu"]):
+            break
+    else:
+        raise ValueError(f"{error}: missing menuentry")
+    if words[0] != "menuentry" or words[-1] != "{":
+        raise ValueError(f"{error}: expected a top-level menuentry")
+
+    commands = []
+    for line in lines:
+        words = line.split()
+        if words[:1] == ["}"]:
+            break
+        if words[:1] in (["menuentry"], ["submenu"]):
+            raise ValueError(f"{error}: unterminated menuentry")
+        if words[:1] in (["linux"], ["initrd"]):
+            commands.append(shlex.split(line, comments=True))
+    else:
+        raise ValueError(f"{error}: unterminated menuentry")
+    if [args[0] for args in commands] != ["linux", "initrd"]:
+        raise ValueError(f"{error}: expected linux followed by initrd")
+
+    kernel, initrd = commands
+    if len(kernel) < 2 or not (
+        version := re.fullmatch(r"/boot/vmlinuz-([\w.+~-]+)", kernel[1])
+    ):
+        raise ValueError(f"{error}: unexpected kernel path")
+    roots = [arg.removeprefix("root=") for arg in kernel[2:] if arg.startswith("root=")]
+    if len(roots) != 1 or not roots[0]:
+        raise ValueError(f"{error}: expected exactly one root argument")
+
+    images = initrd[1:]
+    if (
+        not images
+        or images[-1] != f"/boot/initrd.img-{version[1]}"
+        or any(not re.fullmatch(r"/boot/[\w.+~-]+", path) for path in images[:-1])
+        or any(path.startswith("/boot/initrd.img-") for path in images[:-1])
+    ):
+        raise ValueError(
+            f"{error}: expected the matching initramfs after any early images"
+        )
+    return roots[0], [kernel[1], *images]
+
+
 def verify_installation(layout: str, disks: list[Path], target_firmware: str) -> None:
     """Check boot files without importing a pool or activating any host LVs."""
     validate_disk_count(layout, len(disks))
@@ -179,13 +235,7 @@ def verify_installation(layout: str, disks: list[Path], target_firmware: str) ->
     ):
         raise ValueError(f"expected {layout} on the installed pve/root LV of {disk}")
     config = output(*grub, "/boot/grub/grub.cfg")
-    kernel = re.search(
-        r"^[ \t]*linux[ \t]+(/boot/vmlinuz-\S+)[ \t]+[^\n]*?\broot=(\S+)", config, re.M
-    )
-    initrd = re.search(r"^\s*initrd\s+.*?(/boot/initrd\.img-[^\s]+)", config, re.M)
-    if not kernel or not initrd:
-        raise ValueError(f"missing installed Linux boot entry in GRUB on {disk}")
-    root = kernel[2]
+    root, files = lvm_boot_entry(config, disk)
     if root not in ("/dev/mapper/pve-root", "/dev/pve/root"):
         # Debian GRUB may pass the filesystem UUID in place of the LV path.
         # Ask GRUB about that one LV, independently of the installed configuration.
@@ -198,7 +248,7 @@ def verify_installation(layout: str, disks: list[Path], target_firmware: str) ->
             f"/dev/disk/by-uuid/{uuid[0].lower()}",
         ):
             raise ValueError(f"GRUB on {disk} points to an unexpected root: {root}")
-    for path in (kernel[1], initrd[1]):
+    for path in files:
         if not subprocess.check_output(
             [grub[0], "--length=1", *grub[1:], path], timeout=30
         ):
