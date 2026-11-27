@@ -103,6 +103,7 @@ def configure(files: dict[str, str], *, zfs: bool = True) -> None:
         check=True,
         timeout=60,
     )
+    # Masking also reloads systemd unit files, including the web access drop-in.
     subprocess.run(
         [
             "systemctl",

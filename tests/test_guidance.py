@@ -50,6 +50,8 @@ def test_guidance_edits_supplied_values_and_requires_disk_selection(
         KEY,
         "target-firmware",
         "uefi",
+        "web-access",
+        "ssh-tunnel",
         "timezone",
         "UTCjj",
         "bErLiN",
@@ -68,6 +70,7 @@ def test_guidance_edits_supplied_values_and_requires_disk_selection(
     assert args.fqdn == "already.example.net"
     assert args.email == "ops@example.org"
     assert args.ssh_public_key == KEY
+    assert args.web_access == "ssh-tunnel"
     assert args.target_firmware == "uefi"
     assert args.layout == "zfs-mirror"
     assert args.timezone == "Europe/Berlin"
@@ -142,6 +145,7 @@ def test_complete_noninteractive_answers_need_no_questions_or_inventory() -> Non
             nic_inventory=never,
         )
     assert args.timezone == "UTC"
+    assert args.web_access == "public"
     assert args.uplink_name == "nic0"
     assert args.guest_subnet == "192.168.20.0/24"
 
@@ -419,3 +423,45 @@ def test_edit_file_identity_key_disks_and_credential_reference(tmp_path: Path) -
     assert (
         args.root_password_hash_file == credential and args.root_password_file is None
     )
+
+
+def test_allowlist_missing_sources_are_prompted_without_reading_credentials() -> None:
+    args = settings(
+        fqdn="pve.example.org",
+        email="a@example.org",
+        ssh_public_key=KEY,
+        disk=[d[0] for d in DISKS],
+        web_access="allowlist",
+    )
+    with patch("builtins.input", side_effect=["bad", "203.0.113.0/24", ""]):
+        guide(args)
+    assert args.web_allow_from == ["203.0.113.0/24"]
+
+
+def test_allowlist_missing_sources_reported_with_other_missing_answers() -> None:
+    args = settings(web_access="allowlist", unattended=True)
+    with (
+        patch("builtins.input", side_effect=AssertionError),
+        pytest.raises(ValueError) as exc,
+    ):
+        guide(args, interactive=False)
+    for name in ("fqdn", "disk", "web_allow_from", "root_password_file"):
+        assert field_name(name) in str(exc.value)
+
+
+def test_editing_web_mode_collects_sources_and_clears_them_for_tunnel() -> None:
+    args = settings(
+        fqdn="pve.example.org",
+        email="a@example.org",
+        ssh_public_key=KEY,
+        disk=[d[0] for d in DISKS],
+    )
+    guide(args, interactive=False)
+    with patch(
+        "builtins.input", side_effect=["web-access", "allowlist", "2001:db8::/48", ""]
+    ):
+        guidance.edit_settings(args, None, None, lambda: DISKS)
+    assert args.web_allow_from == ["2001:db8::/48"]
+    with patch("builtins.input", side_effect=["web-access", "ssh-tunnel", ""]):
+        guidance.edit_settings(args, None, None, lambda: DISKS)
+    assert args.web_access == "ssh-tunnel" and args.web_allow_from == []

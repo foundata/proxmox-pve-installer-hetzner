@@ -21,13 +21,27 @@ from .hetzner_network import (
     validate_interface_name,
 )
 from .storage import DEFAULT_LAYOUT, LAYOUTS, validate_disk_count
+from .web_access import validate_web_sources, web_mode_sources
 
 type Inventory = Callable[[], Sequence[tuple[str, str]]]
+
+WEB_ACCESS = {
+    "public": "Direct HTTPS on all host addresses",
+    "allowlist": "Direct HTTPS from specified sources",
+    "ssh-tunnel": "SSH tunnel only (loopback)",
+}
 
 _OPTION_GROUPS = {
     "Node": ("fqdn", "email", "ssh_key", "credential"),
     "Storage and boot": ("disk", "layout", "target_firmware", "iso"),
-    "Network": ("uplink_name", "pin_nic", "guest_subnet", "guest_ipv6"),
+    "Network": (
+        "uplink_name",
+        "pin_nic",
+        "guest_subnet",
+        "guest_ipv6",
+        "web_access",
+        "web_allow_from",
+    ),
     "System": ("timezone", "repository"),
 }
 
@@ -60,6 +74,8 @@ def _option(name: str, value: str) -> str | Path | list[str] | None:
         for spec in pins:
             parse_nic_pin(spec)
         return pins
+    elif name == "web_allow_from":
+        return validate_web_sources(value.split())
     elif name == "uplink_name":
         validate_interface_name(value)
     elif name == "guest_ipv6":
@@ -84,10 +100,13 @@ _LABELS = {
     "pin_nic": "Additional NIC pins",
     "guest_subnet": "Guest IPv4 subnet",
     "guest_ipv6": "Routed guest IPv6 prefix",
+    "web_access": "Web interface access",
+    "web_allow_from": "Allowed web client networks",
     "timezone": "Timezone",
     "repository": "Package repository",
 }
 _CHOICES = {
+    "web_access": tuple(WEB_ACCESS),
     "layout": tuple(LAYOUTS),
     "target_firmware": ("auto", "bios", "uefi"),
     "repository": ("enterprise", "no-subscription"),
@@ -187,6 +206,17 @@ def _edit_credential(args: argparse.Namespace) -> None:
     args.root_password_file = path if choice == "file" else None
 
 
+def _prompt_web_sources(args: argparse.Namespace) -> None:
+    while not args.web_allow_from:
+        value = terminal.ask(
+            "Allowed web client IP addresses or CIDRs (space-separated)"
+        ).strip()
+        try:
+            args.web_allow_from = web_mode_sources(args.web_access, value.split())
+        except ValueError as exc:
+            terminal.problem(str(exc))
+
+
 def edit_settings(
     args: argparse.Namespace,
     nic_inventory: Callable[[], str] | None,
@@ -199,9 +229,18 @@ def edit_settings(
         for group, names in _OPTION_GROUPS.items():
             for name in names:
                 shown = _display_setting(args, name)
+                if name == "web_access":
+                    shown = WEB_ACCESS[shown]
                 rows.append(terminal.Row(name, f"{_LABELS[name]:24} {shown}", group))
         name = terminal.choose("Installation settings", rows, "continue")
         if name == "continue":
+            try:
+                args.web_allow_from = web_mode_sources(
+                    args.web_access, args.web_allow_from
+                )
+            except ValueError as exc:
+                terminal.problem(str(exc))
+                continue
             try:
                 if validate_network:
                     validate_network()
@@ -234,6 +273,7 @@ def edit_settings(
             " ".join(current) if isinstance(current, list) else str(current or "")
         )
         hints = {
+            "web_allow_from": "space-separated IP addresses or CIDRs",
             "pin_nic": "space-separated MAC=NAME mappings",
             "guest_subnet": "IPv4 CIDR, e.g. 10.20.0.0/24",
             "guest_ipv6": "IPv6 prefix",
@@ -241,20 +281,23 @@ def edit_settings(
         }
         while True:
             if name in _CHOICES:
-                values = [
-                    terminal.Row(v, LAYOUTS[v] if name == "layout" else v)
-                    for v in _CHOICES[name]
-                ]
+                labels = {"layout": LAYOUTS, "web_access": WEB_ACCESS}.get(name, {})
+                values = [terminal.Row(v, labels.get(v, v)) for v in _CHOICES[name]]
                 value = terminal.choose(
                     _LABELS[name], values, previous, followup=followup
                 )
             else:
                 hint = hints.get(name, "")
-                if name in ("pin_nic", "guest_ipv6", "iso"):
+                if name in ("pin_nic", "guest_ipv6", "iso", "web_allow_from"):
                     hint += ", enter - to clear"
                 label = f"{_LABELS[name]} ({hint})" if hint else _LABELS[name]
                 value = terminal.ask(label, default=previous, followup=followup).strip()
-                if value == "-" and name in ("pin_nic", "guest_ipv6", "iso"):
+                if value == "-" and name in (
+                    "pin_nic",
+                    "guest_ipv6",
+                    "iso",
+                    "web_allow_from",
+                ):
                     value = ""
             try:
                 if name in ("fqdn", "email"):
@@ -267,6 +310,11 @@ def edit_settings(
                 ):
                     raise ValueError(f"unreadable local ISO: {parsed}")
                 setattr(args, name, parsed)
+                if name == "web_access" and previous != value:
+                    if value == "allowlist":
+                        _prompt_web_sources(args)
+                    else:
+                        args.web_allow_from = []
             except ValueError as exc:
                 terminal.problem(str(exc))
                 followup = False
@@ -390,6 +438,8 @@ def complete_options(
         missing.append(
             f"{field_name('root_password_file')} or {field_name('root_password_hash_file')}"
         )
+    if args.web_access == "allowlist" and not args.web_allow_from:
+        missing.append(field_name("web_allow_from"))
     if missing and not interactive:
         raise ValueError("missing required answers: " + ", ".join(missing))
 
@@ -401,6 +451,8 @@ def complete_options(
         "pin_nic": [],
         "guest_subnet": "192.168.20.0/24",
         "guest_ipv6": None,
+        "web_access": "public",
+        "web_allow_from": [],
         "timezone": "UTC",
         "repository": "no-subscription",
     }
@@ -411,6 +463,8 @@ def complete_options(
         elif name == "pin_nic":
             for pin in value:
                 parse_nic_pin(pin)
+        elif name == "web_allow_from":
+            args.web_allow_from = validate_web_sources(value)
         else:
             _option(name, str(value))
     for field, label in (
@@ -431,6 +485,8 @@ def complete_options(
             break
     if not (args.ssh_public_key or args.ssh_key):
         _prompt_public_key(args)
+    if interactive and args.web_access == "allowlist" and not args.web_allow_from:
+        _prompt_web_sources(args)
     if interactive and missing:
         while True:
             edit_settings(args, nic_inventory, validate_network, disk_inventory)
@@ -445,6 +501,7 @@ def complete_options(
             if selected:
                 args.disk = selected
                 break
+    args.web_allow_from = web_mode_sources(args.web_access, args.web_allow_from)
     validate_disk_count(args.layout, len(args.disk))
 
 

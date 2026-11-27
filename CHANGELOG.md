@@ -19,6 +19,8 @@ and the project adheres to
 - Package the standalone Hetzner rescue installer as the Python application
   `pve-install-hetzner`. Install it with pipx or uv and supply a TOML answer
   file to `plan` or `install`.
+- Open the web interface directly on port 8006 by default. Choose SSH tunnel
+  access or restrict HTTPS to administration addresses with an allowlist.
 - Pin the installed public uplink to `nic0` by default. Set
   `network.uplink-name` to choose its name and `network.nic-pins` to name
   additional physical ports.

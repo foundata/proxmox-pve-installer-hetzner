@@ -18,6 +18,8 @@ FIELDS = {
     "access.ssh-public-key": "ssh_public_key",
     "access.root-password-file": "root_password_file",
     "access.root-password-hash-file": "root_password_hash_file",
+    "access.web": "web_access",
+    "access.web-allow-from": "web_allow_from",
     "storage.disks": "disk",
     "storage.layout": "layout",
     "installation.target-firmware": "target_firmware",
@@ -46,11 +48,13 @@ def _value(name: str, value: object, directory: Path) -> str | Path | list[str]:
         if not isinstance(value, dict):
             raise ValueError(f"{name} requires a table of MAC addresses and names")
         return [f"{mac}={_text(nic, name)}" for mac, nic in value.items()]
-    if name == "storage.disks":
+    if name in ("storage.disks", "access.web-allow-from"):
         if not isinstance(value, list) or not value:
             raise ValueError(f"{name} requires a nonempty array of strings")
         entries = [_text(entry, name) for entry in value]
-        return [str(directory / entry) for entry in entries]
+        if name == "storage.disks":
+            return [str(directory / entry) for entry in entries]
+        return entries
     text = _text(value, name)
     if name.endswith("-file") or name == "installation.iso":
         if text == "-" and name in (

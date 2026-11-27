@@ -33,6 +33,7 @@ def check_artifacts(directory: Path) -> None:
         for name in (
             "__init__.py",
             "answer_files.py",
+            "web_access.py",
             "cli.py",
             "disks.py",
             "first_boot.py",

@@ -58,6 +58,7 @@ Tag `v1.0.0` identifies the final standalone `pve-install` script.
 | ------------------------------------------------------------------ | -------------- |
 | [cli.py](./src/pve_install_hetzner/cli.py)                         | Reviews the plan, confirms disk erasure and runs the ISO installer. |
 | [answer_files.py](./src/pve_install_hetzner/answer_files.py)       | Reads the TOML settings used to plan and install a node. |
+| [web_access.py](./src/pve_install_hetzner/web_access.py)           | Validates web access modes and administration source networks. |
 | [guidance.py](./src/pve_install_hetzner/guidance.py)               | Collects terminal settings, reviews supplied answers and reads root credentials. |
 | [terminal.py](./src/pve_install_hetzner/terminal.py)               | Renders keyboard menus, numbered prompts and status messages. |
 | [disks.py](./src/pve_install_hetzner/disks.py)                     | Discovers whole disks and checks their identity and availability. |
@@ -144,10 +145,13 @@ Omit `--layout` to exercise every layout. Use `--work-dir` to select a
 filesystem with space for the disk images, `--disk-count` to vary the member
 count of one layout, or `--firmware uefi --sector-size 4096` for native 4K
 sectors. The matrix reverses NIC order on boot and checks the pinned names,
-bridges, route and mounted root filesystem. It verifies key-only root SSH and
-loopback-only web and SPICE listeners (ports 8006 and 3128). For ZFS, it runs
-`proxmox-boot-tool refresh` and checks the pool GUID on each disk's EFI System
-Partition.
+bridges, route and mounted root filesystem. It verifies key-only root SSH,
+direct HTTPS from outside the VM and a loopback-only SPICE listener. Repeat with
+`--web-access ssh-tunnel` to check that HTTPS works on loopback and refuses
+external connections. With `--web-access allowlist`, the guest exercises the web
+UI and API from allowed and denied IPv4 and IPv6 sources and tests an SSH tunnel
+from a denied web source. For ZFS, it runs `proxmox-boot-tool refresh` and
+checks the pool GUID on each disk's EFI System Partition.
 
 For firmware changes, test both overrides. Start rescue in BIOS mode and install
 for UEFI, then reverse the modes. Use fresh EFI variables to exercise the

@@ -97,7 +97,7 @@ class FirmwareCliTest(unittest.TestCase):
                     "disk_health": Mock(return_value="unknown"),
                     "check_memory": Mock(),
                     "missing_dependencies": Mock(return_value=[]),
-                    "target_files": Mock(),
+                    "resolvers": Mock(return_value="nameserver 192.0.2.53\n"),
                     "detect_rescue_firmware": self.detect,
                     "install": self.install,
                     "verify_installation": self.pin,
@@ -195,6 +195,36 @@ class FirmwareCliTest(unittest.TestCase):
                     )
                     self.install.reset_mock()
                     self.pin.reset_mock()
+
+    def test_web_access_matches_first_boot_and_login_instructions(self) -> None:
+        self.detect.return_value = ("bios", "Not observable from legacy BIOS")
+        for options, mode in [
+            ([], "public"),
+            (['access.web = "public"'], "public"),
+            (['access.web = "ssh-tunnel"'], "ssh-tunnel"),
+        ]:
+            with self.subTest(options=options):
+                plan = self.cli("plan", *options)
+                self.assertIn("Web interface access", plan)
+                result = self.cli("install", *options)
+                files = self.install.call_args.args[3]
+                config = files["/etc/default/pveproxy"]
+                self.assertIn("LISTEN_IP=127.0.0.1", config)
+                override = "/etc/systemd/system/pveproxy.service.d/web-access.conf"
+                if mode == "public":
+                    self.assertIn("Direct HTTPS on all host addresses", plan)
+                    self.assertIn("Environment=PVE_WEB_ACCESS=public", files[override])
+                    self.assertIn("https://192.0.2.1:8006/", result)
+                    self.assertNotIn("ssh -N", result)
+                else:
+                    self.assertIn("SSH tunnel only (loopback)", plan)
+                    self.assertNotIn(override, files)
+                    self.assertIn(
+                        "ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@192.0.2.1", result
+                    )
+                    self.assertIn("https://localhost:8006/", result)
+                    self.assertNotIn("https://192.0.2.1:8006/", result)
+                self.assertIn("root@pam", result)
 
     def test_secure_boot_enabled_blocks_install_even_with_bios_override(self) -> None:
         self.detect.return_value = ("uefi", "enabled")

@@ -18,6 +18,7 @@ from unittest.mock import patch
 from pve_install_hetzner import cli, pve_boot
 from pve_install_hetzner import hetzner_network as net
 from pve_install_hetzner.disks import GIB, DiskNode, TargetDisk
+from pve_install_hetzner.guidance import WEB_ACCESS
 from pve_install_hetzner.storage import (
     validate_disk_count,
     validate_layout,
@@ -186,11 +187,14 @@ def cold_boot(
     key: Path,
     sector_size: int,
     uplink_name: str,
+    web_access: str,
 ) -> None:
     """Boot only installed disks with fresh firmware and verify the system over SSH."""
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    with socket.socket() as ssh_socket, socket.socket() as web_socket:
+        ssh_socket.bind(("127.0.0.1", 0))
+        web_socket.bind(("127.0.0.1", 0))
+        port = ssh_socket.getsockname()[1]
+        web_port = web_socket.getsockname()[1]
     # Reverse NIC order to exercise hardware-address pinning across a topology change.
     command: list[str | Path] = [
         "qemu-system-x86_64",
@@ -212,7 +216,8 @@ def cold_boot(
         "-device",
         f"virtio-net-pci,netdev=spare,mac={SPARE}",
         "-netdev",
-        f"user,id=wan,restrict=on,hostfwd=tcp:127.0.0.1:{port}-10.0.2.15:22",
+        f"user,id=wan,restrict=on,hostfwd=tcp:127.0.0.1:{port}-10.0.2.15:22,"
+        f"hostfwd=tcp:127.0.0.1:{web_port}-10.0.2.15:8006",
         "-device",
         f"virtio-net-pci,netdev=wan,mac={WAN}",
     ]
@@ -289,7 +294,7 @@ set -- $SSH_CONNECTION
 effective=$(sshd -T -C "user=root,addr=$1,host=$1,laddr=$3,lport=$4")
 echo "$effective" | grep -Eq '^permitrootlogin (prohibit-password|without-password)$'
 echo "$effective" | grep -Fxq 'pubkeyauthentication yes'
-for port in 8006 3128; do
+for port in {"8006 3128" if web_access == "ssh-tunnel" else "3128"}; do
     for attempt in $(seq 1 20); do
         sockets=$(ss -H -lnt "sport = :$port" | awk '{{print $4}}')
         [ -n "$sockets" ] && break
@@ -306,6 +311,47 @@ done
 """
             try:
                 subprocess.run([*ssh, checks], check=True, timeout=120)
+                page = subprocess.run(
+                    [
+                        "curl",
+                        "--noproxy",
+                        "*",
+                        "--max-time",
+                        "5",
+                        "-kfsS",
+                        f"https://127.0.0.1:{web_port}/",
+                    ],
+                    capture_output=True,
+                    timeout=10,
+                )
+                if web_access == "public":
+                    page.check_returncode()
+                    if b"Proxmox" not in page.stdout:
+                        raise ValueError(
+                            "web interface did not return the Proxmox login page"
+                        )
+                elif not page.returncode:
+                    raise ValueError(
+                        "unexpected direct web access from the QEMU NAT address"
+                    )
+                # The guest script uses network namespaces so both IP families keep
+                # each client's original source address at the web proxy.
+                subprocess.run(
+                    [*ssh, "umask 077; cat >/run/pve-matrix-client-key"],
+                    input=key.read_bytes(),
+                    check=True,
+                    timeout=10,
+                )
+                subprocess.run(
+                    [
+                        *ssh,
+                        "cat >/run/pve-matrix-web.py && python3 /run/pve-matrix-web.py "
+                        + web_access,
+                    ],
+                    input=Path(__file__).with_name("web_access_guest.py").read_bytes(),
+                    check=True,
+                    timeout=100,
+                )
             except subprocess.CalledProcessError:
                 subprocess.run(
                     [
@@ -340,6 +386,7 @@ def run_case(
     parent: Path,
     sector_size: int,
     uplink_name: str,
+    web_access: str,
 ) -> None:
     """Exercise production media creation, installation, verification and disk boot."""
     with tempfile.TemporaryDirectory(dir=parent, prefix=f"{layout}-{firmware}-") as tmp:
@@ -367,6 +414,10 @@ def run_case(
             guest_subnet="192.168.20.0/24",
             guest_ipv6=None,
             uplink_name=uplink_name,
+            web_access=web_access,
+            web_allow_from=["::/1", "::ffff:192.0.2.11"]
+            if web_access == "allowlist"
+            else [],
             pin_nic=[f"{SPARE}=storage0"],
             fqdn="pve.matrix.test",
             email="root@example.org",
@@ -411,9 +462,11 @@ def run_case(
 
         with patch.object(pve_boot, "output", image_output):
             pve_boot.verify_installation(layout, paths, firmware)
-        cold_boot(work, paths, layout, firmware, key, sector_size, uplink_name)
+        cold_boot(
+            work, paths, layout, firmware, key, sector_size, uplink_name, web_access
+        )
         print(
-            f"PASS {layout} {firmware} ({count} disks, {sector_size}-byte sectors, {uplink_name})",
+            f"PASS {layout} {firmware} ({count} disks, {sector_size}-byte sectors, {uplink_name}, {web_access})",
             flush=True,
         )
 
@@ -431,6 +484,7 @@ def main() -> None:
     parser.add_argument(
         "--uplink-name", default="nic0", help="installed public interface name"
     )
+    parser.add_argument("--web-access", choices=WEB_ACCESS, default="public")
     args = parser.parse_args()
     if args.sector_size == 4096 and "bios" in (args.firmware or []):
         parser.error("native 4K disks require UEFI")
@@ -452,6 +506,7 @@ def main() -> None:
                 args.work_dir,
                 args.sector_size,
                 args.uplink_name,
+                args.web_access,
             )
 
 

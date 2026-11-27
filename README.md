@@ -133,22 +133,28 @@ pve-install-hetzner
    installation in the serial log under `/root/pve-console-*.log`.
 
 5. When the installer reports success, reboot with `systemctl reboot` and
-   select an installation disk in the firmware mode it printed. Rescue and
-   the installed system have different SSH host keys. If SSH reports a change,
-   verify the new fingerprint from the Hetzner KVM console with
+   select an installation disk in the firmware mode it printed.
+
+6. Open the web interface from your workstation and sign in as `root@pam` with
+   the root password you set during installation. Use the address printed by
+   the installer for the **Web interface access** mode you selected.
+
+   - **Direct HTTPS (default).** Open `https://SERVER_IP:8006/`. If you filter
+     incoming traffic, allow TCP 8006 from your administration network.
+   - **Allowlist.** Open the same HTTPS address from one of your configured
+     source addresses or networks. You can also connect through the SSH tunnel.
+   - **SSH tunnel only.** Run the following command with your SSH key. Leave
+     it running and open <https://localhost:8006/> in your browser.
+
+     ```sh
+     ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
+     ```
+
+   Replace `SERVER_IP` with the server's address. Root SSH requires your key
+   in every mode. Rescue and the installed host have different SSH host keys.
+   If SSH reports a change, verify the new fingerprint from the Hetzner KVM
+   console with
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
-
-   On your workstation, replace `SERVER_IP` with the server's address and
-   open the SSH tunnel using your key.
-
-   ```sh
-   ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
-   ```
-
-   Leave the tunnel open. In your workstation's browser, open
-   <https://localhost:8006/> and sign in as `root@pam` with the password you
-   set during installation. The PVE web and SPICE proxies listen on loopback.
-   Root SSH uses public-key authentication.
 
 ### Scripted installation<a id="automation"></a>
 
@@ -156,6 +162,9 @@ Use a `pve-install-hetzner` answer file to share settings across servers.
 Save this partial example as `fleet.toml` in rescue and put your workstation's
 public SSH key in `keys/admin.pub` beside it. Relative file paths resolve from
 the directory containing the TOML file.
+
+Replace the example administration addresses with the public source addresses
+that the installed server will see from your network or VPN.
 
 ```toml
 schema-version = 1
@@ -166,6 +175,8 @@ timezone = "Europe/Berlin"
 
 [access]
 ssh-public-key-file = "keys/admin.pub"
+web = "allowlist"
+web-allow-from = ["198.51.100.24", "2001:db8:1234::/48"]
 
 [storage]
 layout = "zfs-mirror"
@@ -199,7 +210,8 @@ integer `1` at the top of the file.
 - **Host** (`[host]`) holds `fqdn`, `email` and `timezone`.
 - **Access** (`[access]`) takes either `ssh-public-key` or
   `ssh-public-key-file`. Use `root-password-hash-file` or `root-password-file`
-  for the root credential.
+  for the root credential. Set `web` and, for the `allowlist` mode,
+  `web-allow-from` for [web access](#network-repositories).
 - **Storage** (`[storage]`) takes a `layout` and an ordered `disks` array of
   whole-disk paths. Prefer the stable names under `/dev/disk/by-id/`.
 - **Installation** (`[installation]`) holds `target-firmware`, `repository`
@@ -300,11 +312,21 @@ and initramfs directly from the selected disk.
 |      Setting      | Installed configuration |
 | ----------------- | ----------------------- |
 | Public uplink     | The physical NIC carrying the rescue IPv4 default route is pinned by MAC to `nic0`. Set `network.uplink-name` to choose its installed name. The host uses `vmbr0` with its main IPv4 as a /32, a host route to the gateway and an optional global IPv6 address. Upstream DNS comes from rescue. |
+| Web interface     | Set `access.web` to `public` (default), `ssh-tunnel` or `allowlist`. Public and allowlist modes listen on host addresses on TCP 8006. Tunnel mode listens on `127.0.0.1`. The SPICE proxy stays on loopback in all modes. |
 | Additional NICs   | In `[network.nic-pins]`, use one entry per spare physical port, such as `"02:00:00:00:00:02" = "nic1"`. Unmapped ports retain their normal names. Only the public uplink joins `vmbr0`. |
 | Private guests    | Attach guests to `vmbr1`. The default is `192.168.20.0/24`, with gateway `192.168.20.1` and outbound IPv4 masquerading. Configure guest addresses and DNS statically. Set `network.guest-subnet` for a different RFC 1918 network. |
 | Routed guest IPv6 | Set `network.guest-ipv6` to a subprefix of the server's routed allocation that excludes the host address. Assign guests addresses from that prefix and use its first host address as their gateway. Inbound IPv6 is routable. Configure guest firewall policy before exposing services. |
 | Package updates   | The default enables the signed `pve-no-subscription` repository. Set `repository = "enterprise"` in `[installation]` with a Proxmox subscription. Debian's installed sources are preserved. |
 | Storage using RPC | The installer masks `rpcbind.service` and `rpcbind.socket`. Unmask both units if your storage requires rpcbind. |
+
+In allowlist mode, put at least one numeric IPv4 or IPv6 address or CIDR
+network in `access.web-allow-from`. Use the network address for each CIDR.
+Omit this field in the other modes. The installer sets native pveproxy
+`POLICY=deny` and
+`ALLOW_FROM` to those sources plus IPv4 and IPv6 loopback. Other connections
+to the web UI and API are rejected before TLS. SSH stays reachable according
+to your existing host and Hetzner firewall rules. An SSH tunnel from a host
+with SSH access can still reach the loopback endpoint.
 
 Use `vmbr1` for ordinary guests. Attaching guests to `vmbr0` puts their MACs on
 the provider network and requires the corresponding Hetzner IP/MAC
@@ -340,9 +362,8 @@ repository also pins the rescue APT signing key.
 
 ### Post-boot checks<a id="post-boot"></a>
 
-Leave the SSH tunnel open. Run these commands on the installed node in a second
-SSH session (`ssh root@SERVER_IP` from your workstation) or in the Proxmox web
-shell.
+Run these commands on the installed node in an SSH session
+(`ssh root@SERVER_IP` from your workstation) or in the Proxmox web shell.
 
 ```sh
 pveversion
@@ -366,7 +387,9 @@ On a healthy installation, expect these results.
 - For an LVM root, `findmnt` shows the chosen filesystem on
   `/dev/mapper/pve-root`. Run `lvs -o vg_name,lv_name,devices` to check its
   backing disk.
-- `ss -lnt` shows the web proxy listening on `127.0.0.1:8006`.
+- `ss -lnt` shows a wildcard listener on port 8006 for public or allowlisted
+  HTTPS, or `127.0.0.1:8006` for SSH tunnel access. For an allowlist, check
+  that HTTPS works from an allowed source and that another source is rejected.
 
 ### Troubleshooting<a id="troubleshooting"></a>
 

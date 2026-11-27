@@ -24,6 +24,7 @@ from . import terminal
 from .answer_files import load_answers, save_answers
 from .disks import GIB, TargetDisk, disk_inventory, target_disks
 from .guidance import (
+    WEB_ACCESS,
     complete_options,
     edit_settings,
     password_hash,
@@ -34,6 +35,7 @@ from .health import disk_health
 from .hetzner_network import NetworkPlan, network_config, nic_inventory, resolvers
 from .pve_boot import detect_rescue_firmware, verify_installation
 from .storage import disk_setup, validate_disk_count, validate_layout
+from .web_access import native_web_allow_from, web_mode_sources
 
 DEFAULT_ISO = "proxmox-ve_9.3-1.iso"
 DEFAULT_ISO_BYTES = 1_808_074_752
@@ -66,6 +68,24 @@ def target_files(
         "/etc/sysctl.d/90-pve-guest-routing.conf": sysctl,
         "/etc/ssh/sshd_config.d/00-pve-access.conf": "PermitRootLogin prohibit-password\n",
     }
+    sources = web_mode_sources(args.web_access, args.web_allow_from)
+    if args.web_access in ("public", "allowlist"):
+        # Only pveproxy receives this drop-in. SPICE reads the same defaults
+        # file without the environment variable and stays bound to loopback.
+        settings = (
+            "# The web service opts in via its systemd drop-in. SPICE stays on loopback.\n"
+            f'if [ "${{PVE_WEB_ACCESS:-}}" = {args.web_access} ]; then\n'
+            "    unset LISTEN_IP\n"
+        )
+        if args.web_access == "allowlist":
+            allowed = native_web_allow_from(sources)
+            # The native deny policy rejects unmatched peers. Loopback permits
+            # node-local clients, including workstation connections over SSH.
+            settings += f'    POLICY=deny\n    ALLOW_FROM="{allowed}"\n'
+        files["/etc/default/pveproxy"] += settings + "fi\n"
+        files["/etc/systemd/system/pveproxy.service.d/web-access.conf"] = (
+            f"[Service]\nEnvironment=PVE_WEB_ACCESS={args.web_access}\n"
+        )
     if args.repository == "no-subscription":
         files["/etc/apt/sources.list.d/proxmox.sources"] = (
             "Types: deb\nURIs: http://download.proxmox.com/debian/pve\n"
@@ -559,6 +579,10 @@ def review_plan(
         terminal.tell("")
         terminal.heading("Network")
     emit(network.preview())
+    emit(f"Web interface access   {WEB_ACCESS[args.web_access]} (TCP 8006)")
+    if args.web_access == "allowlist":
+        emit(f"Allowed web clients    {', '.join(args.web_allow_from)}")
+        emit("Loopback and SSH-tunnel access are also available.")
     if guided:
         for route in network.routing:
             emit(route)
@@ -684,10 +708,25 @@ def main() -> None:
         install(args, disks, network, files, key, hashed, target)
         terminal.phase("Checking installed boot files")
         verify_installation(args.layout, [path for path, _ in disks], target)
-    print(
-        f"Installer finished. {next_boot}, then connect with:\n"
-        f"ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@{network.address}\nOpen https://localhost:8006/"
-    )
+    print(f"Installer finished. Reboot the server. {next_boot}.")
+    if args.web_access != "ssh-tunnel":
+        source = (
+            f" from an allowed source ({', '.join(args.web_allow_from)})"
+            if args.web_access == "allowlist"
+            else ""
+        )
+        print(
+            f"Open https://{network.address}:8006/ in your workstation's browser{source}."
+        )
+    if args.web_access != "public":
+        if args.web_access == "ssh-tunnel":
+            print("The web interface is restricted to loopback.")
+        print(
+            "To connect through SSH, run on your workstation:\n"
+            f"ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@{network.address}\n"
+            "Leave the tunnel open and browse to https://localhost:8006/."
+        )
+    print("Sign in as root@pam with the root password you set during installation.")
 
 
 def interrupted(signum: int, _frame: FrameType | None) -> None:
