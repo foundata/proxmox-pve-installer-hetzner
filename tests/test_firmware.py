@@ -16,9 +16,13 @@ from unittest.mock import Mock, patch
 
 from pve_install_hetzner import cli as installer
 from pve_install_hetzner.pve_boot import (
+    BIOS_PARTITION,
+    ESP_PARTITION,
+    ZFS_PARTITION,
     detect_rescue_firmware,
     pin_root_pool,
     verify_bios_boot,
+    verify_disk_boot,
     verify_uefi_fallback,
 )
 
@@ -168,25 +172,21 @@ class FirmwarePreflightTest(unittest.TestCase):
 class BiosBootTest(unittest.TestCase):
     def test_missing_bootstrap_or_grub_image(self) -> None:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        disk, core = directory / "disk", directory / "bios"
-        partition = {
-            "name": str(core),
-            "parttype": "21686148-6449-6e6f-744e-656564454649",
-        }
+        disk = directory / "disk"
         mbr = bytearray(512)
         mbr[510:] = b"\x55\xaa"
         disk.write_bytes(mbr)
         with self.assertRaisesRegex(ValueError, "MBR"):
-            verify_bios_boot(disk, partition)
+            verify_bios_boot(disk, 512)
         mbr[0] = 0xEB
-        disk.write_bytes(mbr)
-        core.write_bytes(bytes(512))
+        disk.write_bytes(mbr + bytes(512))
         with self.assertRaisesRegex(ValueError, "empty BIOS"):
-            verify_bios_boot(disk, partition)
-        core.write_bytes(b"\x01" + bytes(511))
-        verify_bios_boot(disk, partition)
+            verify_bios_boot(disk, 512)
+        disk.write_bytes(mbr + b"\x01" + bytes(511))
+        parts = {ESP_PARTITION: (1024, 512)}
+        verify_disk_boot(disk, {**parts, BIOS_PARTITION: (512, 512)}, "bios")
         with self.assertRaisesRegex(ValueError, "GPT BIOS"):
-            verify_bios_boot(disk, {**partition, "parttype": "other"})
+            verify_disk_boot(disk, parts, "bios")
 
 
 class FallbackLoaderTest(unittest.TestCase):
@@ -202,18 +202,29 @@ class FallbackLoaderTest(unittest.TestCase):
 
     def test_missing_loader_on_second_member_stops_verification(self) -> None:
         def inventory(*args: str) -> str:
-            command, disk = args[0], args[-1]
-            if command == "lsblk":
-                children = [{"name": f"{disk}{n}", "partn": n} for n in (1, 2, 3)]
-                return json.dumps({"blockdevices": [{"children": children}]})
+            command = args[0]
+            if command == "sfdisk":
+                return json.dumps(
+                    {
+                        "partitiontable": {
+                            "label": "gpt",
+                            "unit": "sectors",
+                            "sectorsize": 4096,
+                            "partitions": [
+                                {"type": ESP_PARTITION, "start": 256, "size": 256},
+                                {"type": ZFS_PARTITION, "start": 512, "size": 1024},
+                            ],
+                        }
+                    }
+                )
             if command == "blkid":
-                return {"UUID": "123", "TYPE": "zfs_member"}[args[3]]
+                return "LABEL=rpool\nUUID=123\nTYPE=zfs_member"
             self.assertEqual(command, "mdir")
             return "::/loader/entries/proxmox-test.conf"
 
         def read_file(command: list[str], *, timeout: int) -> bytes:
             if command[-1] == "::/EFI/BOOT/BOOTX64.EFI":
-                if command[2] == "/dev/a2":
+                if command[2] == "/dev/a@@1048576":
                     return bytes(self.amd64_loader())
                 raise subprocess.CalledProcessError(1, command)
             return b"options root=ZFS=123/ROOT/pve-1"
@@ -230,7 +241,7 @@ class FallbackLoaderTest(unittest.TestCase):
         )
         with self.assertRaises(subprocess.CalledProcessError) as error:
             pin_root_pool([Path("/dev/a"), Path("/dev/b")], "uefi")
-        self.assertEqual(error.exception.cmd[2], "/dev/b2")
+        self.assertEqual(error.exception.cmd[2], "/dev/b@@1048576")
 
     @patch("pve_install_hetzner.pve_boot.subprocess.check_output")
     def test_amd64_efi_application(self, read: Mock) -> None:

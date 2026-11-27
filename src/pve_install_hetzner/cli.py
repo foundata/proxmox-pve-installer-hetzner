@@ -224,6 +224,7 @@ def install(
         "proxmox-auto-install-assistant",
         "xorriso",
         "qemu-system-x86_64",
+        "sfdisk",
         "mtype",
         "mcopy",
         "mdir",

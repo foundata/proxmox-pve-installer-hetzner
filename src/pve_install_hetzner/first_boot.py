@@ -9,20 +9,23 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
-def configure(files: dict[str, str]) -> None:
+def configure(files: dict[str, str], *, zfs: bool = True) -> None:
     """Write the installed host configuration before networking starts on first boot."""
-    # Keep selecting this pool when a kernel update regenerates the boot entries.
-    guid = subprocess.check_output(
-        ["zpool", "get", "-H", "-o", "value", "guid", "rpool"], text=True, timeout=30
-    ).strip()
-    if not guid.isdecimal():
-        raise ValueError("unexpected root pool GUID")
-    for name in ("/etc/kernel/cmdline", "/etc/default/grub.d/zfs.cfg"):
-        path = Path(name)
-        if path.exists():
-            files[name] = path.read_text(encoding="utf-8").replace(
-                "root=ZFS=rpool/ROOT/", f"root=ZFS={guid}/ROOT/"
-            )
+    if zfs:
+        # Keep selecting this pool when a kernel update regenerates the boot entries.
+        guid = subprocess.check_output(
+            ["zpool", "get", "-H", "-o", "value", "guid", "rpool"],
+            text=True,
+            timeout=30,
+        ).strip()
+        if not guid.isdecimal():
+            raise ValueError("unexpected root pool GUID")
+        for name in ("/etc/kernel/cmdline", "/etc/default/grub.d/zfs.cfg"):
+            path = Path(name)
+            if path.exists():
+                files[name] = path.read_text(encoding="utf-8").replace(
+                    "root=ZFS=rpool/ROOT/", f"root=ZFS={guid}/ROOT/"
+                )
 
     for filename, content in files.items():
         path = Path(filename)

@@ -37,6 +37,7 @@ def check_artifacts(directory: Path) -> None:
             "first_boot.py",
             "hetzner_network.py",
             "pve_boot.py",
+            "storage.py",
             "prepare-rescue.sh",
         )
     }
