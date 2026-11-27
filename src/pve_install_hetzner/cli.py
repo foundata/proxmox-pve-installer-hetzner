@@ -190,6 +190,63 @@ def verify_media(iso: Path, *, downloaded: bool = False) -> str:
     return media
 
 
+def qemu_command(
+    cdrom: Path,
+    disks: list[TargetDisk],
+    network: NetworkPlan,
+    efi_variables: Path | None,
+) -> list[str | Path]:
+    """Build the KVM installer command from the reviewed devices and prepared media."""
+    qemu: list[str | Path] = [
+        "qemu-system-x86_64",
+        "-enable-kvm",
+        "-machine",
+        "q35",
+        "-cpu",
+        "host",
+        "-smp",
+        "4",
+        "-m",
+        "6144",
+        "-no-reboot",
+        "-display",
+        "none",
+        "-monitor",
+        "none",
+        *network.qemu_args(),
+        "-kernel",
+        cdrom.with_name("kernel"),
+        "-initrd",
+        cdrom.with_name("initrd"),
+        "-cdrom",
+        cdrom,
+        "-append",
+        "ramdisk_size=16777216 rw quiet console=ttyS0,115200 proxmox-start-auto-installer",
+    ]
+    if efi_variables is not None:
+        qemu.extend(
+            [
+                "-drive",
+                f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
+                "-drive",
+                f"if=pflash,format=raw,file={efi_variables}",
+            ]
+        )
+    for i, (path, node) in enumerate(disks):
+        qemu.extend(
+            [
+                "-drive",
+                f"file={path},format=raw,cache=none,if=none,id=d{i}",
+                "-device",
+                (
+                    f"virtio-blk-pci,drive=d{i},logical_block_size={node['log-sec']},"
+                    f"physical_block_size={node['phy-sec']}"
+                ),
+            ]
+        )
+    return qemu
+
+
 def install(
     args: argparse.Namespace,
     disks: list[TargetDisk],
@@ -273,55 +330,11 @@ def install(
             check=True,
             timeout=900,
         )
-        qemu: list[str | Path] = [
-            "qemu-system-x86_64",
-            "-enable-kvm",
-            "-machine",
-            "q35",
-            "-cpu",
-            "host",
-            "-smp",
-            "4",
-            "-m",
-            "6144",
-            "-no-reboot",
-            "-display",
-            "none",
-            "-monitor",
-            "none",
-            *network.qemu_args(),
-            "-kernel",
-            work / "kernel",
-            "-initrd",
-            work / "initrd",
-            "-cdrom",
-            cdrom,
-            "-append",
-            "ramdisk_size=16777216 rw quiet console=ttyS0,115200 proxmox-start-auto-installer",
-        ]
+        efi_variables = None
         if target_firmware == "uefi":
-            variables = work / "vars.fd"
-            shutil.copyfile(OVMF_VARS, variables)
-            qemu.extend(
-                [
-                    "-drive",
-                    f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
-                    "-drive",
-                    f"if=pflash,format=raw,file={variables}",
-                ]
-            )
-        for i, (path, node) in enumerate(disks):
-            qemu.extend(
-                [
-                    "-drive",
-                    f"file={path},format=raw,cache=none,if=none,id=d{i}",
-                    "-device",
-                    (
-                        f"virtio-blk-pci,drive=d{i},logical_block_size={node['log-sec']},"
-                        f"physical_block_size={node['phy-sec']}"
-                    ),
-                ]
-            )
+            efi_variables = work / "vars.fd"
+            shutil.copyfile(OVMF_VARS, efi_variables)
+        qemu = qemu_command(cdrom, disks, network, efi_variables)
         check_memory()
         if not args.unattended:
             phrase = "ERASE " + " ".join(str(path) for path, _ in disks)
@@ -334,12 +347,19 @@ def install(
         ) as log:
             print(f"Installing. Watch progress with tail -f {log.name}", flush=True)
             with subprocess.Popen([*qemu, "-serial", f"file:{log.name}"]) as vm:
+                limit_seconds = 45 * 60
                 try:
-                    if vm.wait(timeout=2700):
+                    if vm.wait(timeout=limit_seconds):
                         raise ValueError(f"QEMU failed; inspect {log.name}")
+                except subprocess.TimeoutExpired:
+                    raise ValueError(
+                        f"QEMU installation timed out after {limit_seconds} seconds. "
+                        f"See {log.name}"
+                    ) from None
                 finally:
                     if vm.poll() is None:
                         vm.kill()
+                    # The Popen context waits for the child before the log is read.
             if b"Installation done, powering off..." not in log.read():
                 raise ValueError(
                     f"installer success was not confirmed; inspect {log.name}"

@@ -189,9 +189,10 @@ def test_installer_timeout_kills_and_reaps_child(installation: Installation) -> 
     try:
         with (
             patch.object(proc, "wait", side_effect=expire_limit),
-            pytest.raises(subprocess.TimeoutExpired),
+            pytest.raises(ValueError, match="timed out after 2700 seconds") as exc,
         ):
             installation.run()
+        assert str(installation.log) in str(exc.value)
         assert proc.returncode == -signal.SIGKILL
     finally:
         if proc.poll() is None:
