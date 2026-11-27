@@ -10,8 +10,9 @@ from its Linux rescue system, using the original upstream ISOs.**
 
 Run
 [`pve-install-hetzner`](https://foundata.com/en/projects/proxmox-pve-installer-hetzner/)
-over SSH for a guided installation, or use `plan` to review a TOML answer
-file before installing. Storage defaults to a ZFS mirror.
+over SSH without using Hetzner's `installimage` or requesting a remote
+console from support. Follow the guided installation, or use `plan` to review
+a TOML answer file before installing. Storage defaults to a ZFS mirror.
 
 <!-- rumdl-disable MD033 -->
 <!-- HTML for consistent rendering across limited platform parsers -->
@@ -48,8 +49,11 @@ file before installing. Storage defaults to a ZFS mirror.
 
 ## Features<a id="features"></a>
 
-- **Use the official Proxmox VE ISO** under KVM with only the selected disks
-  passed through.
+- **Install directly on the physical disks.** The tool starts a temporary
+  virtual machine (VM) in the rescue system itself and boots the official
+  Proxmox VE installer with the selected disks attached to the VM. After the
+  server reboots, the rescue system and the temporary VM are gone, and Proxmox
+  VE runs on the physical server.
 - **Configure the public uplink, private guest network, package sources and
   management access before networking starts** on the first physical boot.
 - **Support for many disk layouts**.
