@@ -18,6 +18,7 @@ import tempfile
 from importlib import resources
 from importlib.metadata import version
 from pathlib import Path
+from time import monotonic
 from types import FrameType
 
 from . import terminal
@@ -320,6 +321,33 @@ def qemu_command(
     return qemu
 
 
+def _wait_for_installer(vm: subprocess.Popen[bytes], log_fd: int, timeout: int) -> int:
+    """Report elapsed time and serial log activity while waiting for QEMU to exit."""
+    started = last_output = monotonic()
+    deadline = started + timeout
+    next_report = started + 60
+    size = os.fstat(log_fd).st_size
+    while True:
+        try:
+            return vm.wait(timeout=max(0, min(next_report, deadline) - monotonic()))
+        except subprocess.TimeoutExpired:
+            now = monotonic()
+            if now >= deadline:
+                raise
+
+        current_size = os.fstat(log_fd).st_size
+        if current_size != size:
+            last_output = now
+            size = current_size
+        elapsed = int(now - started)
+        quiet_minutes = int((now - last_output) // 60)
+        status = f"{elapsed} seconds elapsed"
+        if quiet_minutes >= 5:
+            status += f", no serial output for {quiet_minutes} minutes; installation may be stalled"
+        terminal.phase(f"Still installing… ({status})")
+        next_report = started + (elapsed // 60 + 1) * 60
+
+
 def install(
     args: argparse.Namespace,
     disks: list[TargetDisk],
@@ -430,13 +458,13 @@ def install(
             prefix="pve-console-", suffix=".log", dir="/root", delete=False
         ) as log:
             terminal.phase(
-                "Installing Proxmox VE. Allow at least 3 minutes.\n"
+                "Installing Proxmox VE. Allow at least a few minutes.\n"
                 f"Follow the serial log (e.g. in another SSH session) with tail -f {log.name}"
             )
             with subprocess.Popen([*qemu, "-serial", f"file:{log.name}"]) as vm:
                 limit_seconds = 45 * 60
                 try:
-                    if vm.wait(timeout=limit_seconds):
+                    if _wait_for_installer(vm, log.fileno(), limit_seconds):
                         raise ValueError(f"QEMU failed; inspect {log.name}")
                 except subprocess.TimeoutExpired:
                     raise ValueError(

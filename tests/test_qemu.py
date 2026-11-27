@@ -172,6 +172,42 @@ def test_guest_outcome_requires_successful_exit_and_serial_marker(
     assert str(installation.log) in str(exc.value)
 
 
+def test_progress_reports_silence_and_resumes_after_new_serial_output(
+    installation: Installation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    installation.log.write_bytes(b"")
+    elapsed = 0.0
+
+    def wait(timeout: float) -> int:
+        nonlocal elapsed
+        assert timeout == 60
+        elapsed += timeout
+        if elapsed == 420:
+            installation.log.write_bytes(b"Configuring disks\n")
+        if elapsed == 780:
+            with installation.log.open("ab") as serial:
+                serial.write(b"Installation done, powering off...")
+            return 0
+        raise subprocess.TimeoutExpired("QEMU", timeout)
+
+    installation.vm.wait.side_effect = wait
+    with patch.object(cli, "monotonic", lambda: elapsed):
+        installation.run()
+    output = capsys.readouterr()
+    assert not output.out
+    assert "Allow at least a few minutes." in output.err
+    reports = [line for line in output.err.splitlines() if "Still installing" in line]
+    assert len(reports) == 12
+    quiet = {300: 5, 360: 6, 720: 5}
+    for minute, line in enumerate(reports, 1):
+        seconds = minute * 60
+        status = f"{seconds} seconds elapsed"
+        if seconds in quiet:
+            status += f", no serial output for {quiet[seconds]} minutes; installation may be stalled"
+        assert line == f"» Still installing… ({status})"
+    installation.vm.kill.assert_not_called()
+
+
 # Keep a reference before the fixture substitutes the QEMU process launcher.
 spawn_process = subprocess.Popen
 
@@ -179,20 +215,28 @@ spawn_process = subprocess.Popen
 def test_installer_timeout_kills_and_reaps_child(installation: Installation) -> None:
     proc = spawn_process([sys.executable, "-c", "import time; time.sleep(3)"])
     real_wait = proc.wait
+    elapsed = 0.0
 
     def expire_limit(timeout: float | None = None) -> int:
+        nonlocal elapsed
         if timeout is not None:
+            assert timeout == 60
+            elapsed += timeout
+            with installation.log.open("ab") as serial:
+                serial.write(b"still active\n")
             raise subprocess.TimeoutExpired("simulated QEMU", timeout)
         return real_wait()
 
     installation.events.launch.return_value = proc
     try:
         with (
+            patch.object(cli, "monotonic", lambda: elapsed),
             patch.object(proc, "wait", side_effect=expire_limit),
             pytest.raises(ValueError, match="timed out after 2700 seconds") as exc,
         ):
             installation.run()
         assert str(installation.log) in str(exc.value)
+        assert elapsed == 2700
         assert proc.returncode == -signal.SIGKILL
     finally:
         if proc.poll() is None:
