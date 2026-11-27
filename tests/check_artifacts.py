@@ -35,10 +35,11 @@ def check_artifacts(directory: Path) -> None:
             "answer_files.py",
             "cli.py",
             "first_boot.py",
+            "guidance.py",
             "health.py",
+            "storage.py",
             "hetzner_network.py",
             "pve_boot.py",
-            "storage.py",
             "prepare-rescue.sh",
         )
     }

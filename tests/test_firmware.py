@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-import argparse
 import io
 import json
 import os
@@ -62,26 +61,44 @@ class FirmwareCliTest(unittest.TestCase):
         self.install = Mock()
         self.pin = Mock()
         self.detect = Mock()
+        network = Mock(address="192.0.2.1", interfaces="interfaces", sysctl="")
+        network.preview.return_value = "nic0 on vmbr0"
         self.enterContext(
             patch.dict(
                 vars(installer),
                 {
                     "target_disks": lambda _: [
-                        ("/dev/a", {"model": "test", "serial": "A", "size": 1}),
-                        ("/dev/b", {"model": "test", "serial": "B", "size": 1}),
+                        (
+                            Path("/dev/a"),
+                            {
+                                "model": "test",
+                                "serial": "A",
+                                "size": 1,
+                                "phy-sec": 512,
+                                "log-sec": 512,
+                            },
+                        ),
+                        (
+                            Path("/dev/b"),
+                            {
+                                "model": "test",
+                                "serial": "B",
+                                "size": 1,
+                                "phy-sec": 512,
+                                "log-sec": 512,
+                            },
+                        ),
                     ],
-                    "read_public_key": Mock(),
-                    "network_config": lambda *_: Mock(
-                        address="192.0.2.1",
-                        interfaces="interfaces",
-                        sysctl="",
-                        preview=lambda: "fixed pin",
-                    ),
-                    "target_files": Mock(),
+                    "read_public_key": Mock(return_value="ssh-ed25519 KEY"),
+                    "network_config": lambda *_: network,
+                    "password_hash": Mock(return_value="hash"),
                     "disk_health": Mock(return_value="unknown"),
+                    "check_memory": Mock(),
+                    "missing_dependencies": Mock(return_value=[]),
+                    "target_files": Mock(),
                     "detect_rescue_firmware": self.detect,
                     "install": self.install,
-                    "pin_root_pool": self.pin,
+                    "verify_installation": self.pin,
                     "open": lambda *_, **_kwargs: (directory / "lock").open("a"),
                 },
             )
@@ -107,6 +124,9 @@ class FirmwareCliTest(unittest.TestCase):
             *answers,
         ]
         argv = ["pve-install-hetzner", action, "--answer-file", str(self.answer_path)]
+        if action == "install":
+            argv.append("--unattended")
+            lines.append('access.root-password-file = "-"')
         self.answer_path.write_text("\n".join(lines), encoding="utf-8")
         with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as out:
             installer.main()
@@ -136,9 +156,13 @@ class FirmwareCliTest(unittest.TestCase):
                     )
                     self.install.assert_not_called()
                     result = self.cli("install", *options)
-                    self.assertTrue(result.startswith(plan))
+                    self.assertTrue(
+                        result.startswith(plan.split("Install verifies")[0])
+                    )
                     self.assertEqual(self.install.call_args.args[-1], expected)
-                    self.pin.assert_called_once_with(["/dev/a", "/dev/b"], expected)
+                    self.pin.assert_called_once_with(
+                        "zfs-mirror", [Path("/dev/a"), Path("/dev/b")], expected
+                    )
                     self.install.reset_mock()
                     self.pin.reset_mock()
 
@@ -146,12 +170,75 @@ class FirmwareCliTest(unittest.TestCase):
         self.detect.return_value = ("uefi", "enabled")
         for target in ("bios", "uefi"):
             with self.subTest(target=target):
-                plan = self.cli("plan", f'installation.target-firmware = "{target}"')
-                self.assertIn("Installation blocked", plan)
-                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                    self.cli("install", f'installation.target-firmware = "{target}"')
+                for action in ("plan", "install"):
+                    with (
+                        redirect_stderr(io.StringIO()) as err,
+                        self.assertRaises(SystemExit) as raised,
+                    ):
+                        self.cli(action, f'installation.target-firmware = "{target}"')
+                    self.assertNotEqual(raised.exception.code, 0)
+                    self.assertIn("Installation blocked", err.getvalue())
                 self.install.assert_not_called()
                 self.pin.assert_not_called()
+
+    def test_bare_terminal_declines_before_password_or_prepare(self) -> None:
+        self.detect.return_value = ("bios", "Not observable from legacy BIOS")
+        inputs = [
+            "pve.example.net",
+            "ops@example.net",
+            "ssh-ed25519 test",
+            "",
+            "2 1",
+            "",
+        ]
+        with (
+            patch.object(sys, "argv", ["pve-install-hetzner"]),
+            patch.object(sys.stdin, "isatty", return_value=True),
+            patch(
+                "pve_install_hetzner.guidance.read_public_key",
+                return_value="ssh-ed25519 test",
+            ),
+            patch.object(
+                installer,
+                "disk_inventory",
+                return_value=[("/dev/a", "A"), ("/dev/b", "B")],
+            ),
+            patch("builtins.input", side_effect=inputs),
+            patch.object(installer, "prepare_rescue") as prepare,
+            patch.object(installer, "password_hash") as secret,
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            installer.main()
+        self.assertIn("Installation cancelled", out.getvalue())
+        prepare.assert_not_called()
+        secret.assert_not_called()
+        self.install.assert_not_called()
+
+    def test_credential_validation_precedes_native_preparation(self) -> None:
+        self.detect.return_value = ("bios", "Not observable from legacy BIOS")
+        with (
+            patch.object(installer, "missing_dependencies", return_value=["xorriso"]),
+            patch.object(
+                installer, "password_hash", side_effect=ValueError("missing password")
+            ),
+            patch.object(installer, "prepare_rescue") as prepare,
+            self.assertRaisesRegex(ValueError, "missing password"),
+        ):
+            self.cli("install")
+        prepare.assert_not_called()
+        self.install.assert_not_called()
+
+    def test_install_prepares_native_tools_only_when_missing(self) -> None:
+        self.detect.return_value = ("bios", "Not observable from legacy BIOS")
+        with (
+            patch.object(
+                installer, "missing_dependencies", side_effect=[["mcopy"], []]
+            ),
+            patch.object(installer, "prepare_rescue") as prepare,
+        ):
+            self.cli("install")
+        prepare.assert_called_once_with()
+        self.install.assert_called_once()
 
     def test_unknown_state_is_reported(self) -> None:
         self.detect.return_value = ("uefi", "unknown")
@@ -170,8 +257,9 @@ class FirmwarePreflightTest(unittest.TestCase):
         )
         for missing in (code, variables):
             with self.subTest(missing=missing):
-                with self.assertRaisesRegex(ValueError, str(missing)):
-                    installer.install(argparse.Namespace(), [], "", {}, "", "uefi")
+                self.assertIn(
+                    str(missing), installer.missing_dependencies("zfs-mirror", "uefi")
+                )
                 missing.write_bytes(b"firmware")
 
 

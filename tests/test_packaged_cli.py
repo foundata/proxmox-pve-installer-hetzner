@@ -3,18 +3,20 @@
 
 """Check the installed CLI contract and the resources consumed in rescue."""
 
+import argparse
 import json
 import subprocess
 import sys
 from importlib import resources
 from importlib.metadata import distribution
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from pve_install_hetzner import cli
 from pve_install_hetzner.answer_files import load_answers
+from pve_install_hetzner.guidance import read_public_key
 
 
 def test_single_console_script() -> None:
@@ -60,7 +62,9 @@ def test_prepare_outside_rescue(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_first_boot_hook_embeds_configuration() -> None:
     hook = cli.first_boot({"/etc/hosts": "127.0.0.1 localhost\n"})
     assert hook.startswith("#!/usr/bin/python3\n")
-    assert hook.endswith("configure({'/etc/hosts': '127.0.0.1 localhost\\n'})\n")
+    assert hook.endswith(
+        "configure({'/etc/hosts': '127.0.0.1 localhost\\n'}, zfs=True)\n"
+    )
     compile(hook, "<first-boot>", "exec")
 
 
@@ -80,7 +84,7 @@ def test_key_file_and_inline_key(tmp_path: Path) -> None:
         config.write_text(content, encoding="utf-8")
         args = cli.argument_parser().parse_args(["plan", "--answer-file", str(config)])
         load_answers(args)
-        return cli.read_public_key(args)
+        return read_public_key(args)
 
     assert key_from('access.ssh-public-key-file = "id_ed25519.pub"') == expected
     assert key_from("access.ssh-public-key = " + json.dumps(pasted)) == expected
@@ -95,3 +99,59 @@ def test_key_file_and_inline_key(tmp_path: Path) -> None:
     ):
         with pytest.raises(ValueError):
             key_from("access.ssh-public-key = " + json.dumps(invalid))
+
+
+def test_workspace_accounts_for_download() -> None:
+    cli.check_workspace(3 * cli.GIB, cli.GIB, download=False)
+    with pytest.raises(ValueError, match="workspace"):
+        cli.check_workspace(3 * cli.GIB, cli.GIB, download=True)
+    cli.check_workspace(4 * cli.GIB, cli.GIB, download=True)
+
+
+def test_media_capabilities_follow_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    media = tmp_path / "renamed.iso"
+    media.write_bytes(b"media fixture")
+    digest = hashlib.sha256(media.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="unexpected SHA-256"):
+        cli.verify_media(media)
+    monkeypatch.setitem(cli.ISO_BY_SHA256, digest, "proxmox-ve_9.0-1.iso")
+    with pytest.raises(ValueError, match="NIC pinning"):
+        cli.verify_media(media)
+    monkeypatch.setitem(cli.ISO_BY_SHA256, digest, "proxmox-ve_9.1-1.iso")
+    assert cli.verify_media(media) == "proxmox-ve_9.1-1.iso"
+    with pytest.raises(ValueError, match="unexpected SHA-256"):
+        cli.verify_media(media, downloaded=True)
+
+
+def test_unattended_authorization_is_explicit() -> None:
+    with pytest.raises(SystemExit):
+        cli.argument_parser().parse_args(["install", "--unatt"])
+
+
+def test_identity_change_stops_before_disk_write() -> None:
+    args = argparse.Namespace(
+        disk=["/dev/disk/by-id/a"],
+        guest_subnet="192.168.20.0/24",
+        guest_ipv6=None,
+        uplink_name="nic0",
+        pin_nic=[],
+    )
+    original: list[cli.TargetDisk] = []
+    network = Mock()
+    with (
+        patch.object(cli, "target_disks", return_value=[(Path("/dev/changed"), {})]),
+        patch.object(cli, "network_config") as inventory,
+    ):
+        with pytest.raises(ValueError, match="disk inventory changed"):
+            cli.verify_selection(args, original, network)
+        inventory.assert_not_called()
+    with (
+        patch.object(cli, "target_disks", return_value=original),
+        patch.object(cli, "network_config", return_value=Mock()),
+    ):
+        with pytest.raises(ValueError, match="network configuration changed"):
+            cli.verify_selection(args, original, network)
