@@ -152,17 +152,17 @@ def parse_nic_pin(spec: str) -> tuple[str, str]:
     return normalize_mac(address), name
 
 
-def plan_ports(
-    links: list[Link], rescue_uplink: str, uplink_name: str, pin_nic: Sequence[str]
-) -> tuple[NetworkPort, tuple[NetworkPort, ...]]:
-    """Match requested names to permanent physical MACs, including unused ports."""
-    validate_interface_name(uplink_name)
+class NetworkOptionError(ValueError):
+    """A network conflict the operator can resolve by editing the named options."""
+
+    def __init__(self, message: str, *options: str) -> None:
+        super().__init__(message)
+        self.options = options
+
+
+def physical_interfaces(links: list[Link]) -> dict[str, str]:
+    """Identify the rescue system's physical Ethernet ports by permanent MAC."""
     physical: dict[str, str] = {}
-    owners = {
-        name: link["ifname"]
-        for link in links
-        for name in (link["ifname"], *link.get("altnames", []))
-    }
     for link in links:
         name = link["ifname"]
         device = SYS_CLASS_NET / name / "device"
@@ -177,6 +177,32 @@ def plan_ports(
             raise ValueError(f"ambiguous physical MAC address in rescue: {mac}")
         physical[name] = mac
 
+    return physical
+
+
+def nic_inventory() -> str:
+    """List ports available for pinning independently of draft guest settings."""
+    links: list[Link] = json.loads(ip_output("address", "show"))
+    ports = physical_interfaces(links)
+    route = default_route("-4")
+    return "\n".join(
+        f"{name}: {mac}"
+        + (" (rescue uplink)" if route and route["dev"] == name else "")
+        for name, mac in sorted(ports.items())
+    )
+
+
+def plan_ports(
+    links: list[Link], rescue_uplink: str, uplink_name: str, pin_nic: Sequence[str]
+) -> tuple[NetworkPort, tuple[NetworkPort, ...]]:
+    """Match requested names to permanent physical MACs, including unused ports."""
+    validate_interface_name(uplink_name)
+    physical = physical_interfaces(links)
+    owners = {
+        name: link["ifname"]
+        for link in links
+        for name in (link["ifname"], *link.get("altnames", []))
+    }
     if rescue_uplink not in physical:
         raise ValueError(
             f"the rescue uplink {rescue_uplink!r} must be a physical Ethernet interface"
@@ -185,19 +211,27 @@ def plan_ports(
     for spec in pin_nic:
         mac, target = parse_nic_pin(spec)
         if mac not in physical.values():
-            raise ValueError(f"no physical rescue interface with MAC {mac}")
+            raise NetworkOptionError(
+                f"no physical rescue interface with MAC {mac}", "pin_nic"
+            )
         if mac in pins:
-            raise ValueError(f"duplicate pin for MAC {mac}")
+            raise NetworkOptionError(f"duplicate pin for MAC {mac}", "pin_nic")
         if target in pins.values():
-            raise ValueError(f"duplicate installed interface name {target!r}")
+            options = (
+                ("uplink_name", "pin_nic") if target == uplink_name else ("pin_nic",)
+            )
+            raise NetworkOptionError(
+                f"duplicate installed interface name {target!r}", *options
+            )
         pins[mac] = target
 
     ports = {}
     for name, mac in sorted(physical.items()):
         installed_name = pins.get(mac)
         if installed_name is not None and owners.get(installed_name, name) != name:
-            raise ValueError(
-                f"installed name {installed_name!r} belongs to another interface"
+            raise NetworkOptionError(
+                f"installed name {installed_name!r} belongs to another interface",
+                "uplink_name" if name == rescue_uplink else "pin_nic",
             )
         ports[name] = NetworkPort(name, mac, installed_name)
     return ports.pop(rescue_uplink), tuple(ports.values())
@@ -218,6 +252,19 @@ def default_route(family: str) -> Route | None:
     if len(routes) != 1 or not routes[0].get("gateway") or not routes[0].get("dev"):
         raise ValueError(f"expected one {family} default route with a gateway")
     return routes[0]
+
+
+def guest_ipv4_network(private_subnet: str) -> ipaddress.IPv4Network:
+    """Check that a private IPv4 subnet can hold a gateway and a guest."""
+    subnet = ipaddress.IPv4Network(private_subnet)
+    if subnet.prefixlen > 30 or not any(
+        subnet.subnet_of(ipaddress.IPv4Network(n))
+        for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    ):
+        raise ValueError(
+            "guest subnet must be RFC 1918 with room for a gateway and a guest"
+        )
+    return subnet
 
 
 def network_config(
@@ -250,16 +297,9 @@ def network_config(
         raise ValueError(f"expected one global IPv4 address on the rescue uplink {nic}")
     public = public_addresses[0]
     gateway = ipaddress.IPv4Address(route["gateway"])
-    subnet = ipaddress.IPv4Network(private_subnet)
-    if subnet.prefixlen > 30 or not any(
-        subnet.subnet_of(ipaddress.IPv4Network(n))
-        for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
-    ):
-        raise ValueError(
-            "guest subnet must be RFC 1918 with room for a gateway and a guest"
-        )
+    subnet = guest_ipv4_network(private_subnet)
     if subnet.overlaps(public.network) or gateway in subnet:
-        raise ValueError("guest subnet overlaps the uplink")
+        raise NetworkOptionError("guest subnet overlaps the uplink", "guest_subnet")
 
     # A /32 and a link route force same-subnet traffic through Hetzner's router.
     interfaces = f"""auto lo
@@ -319,8 +359,9 @@ iface vmbr1 inet static
             or ipv6[0].ip in guest
             or guest.prefixlen > 126
         ):
-            raise ValueError(
-                "guest IPv6 prefix must be a separate subnet within the routed allocation"
+            raise NetworkOptionError(
+                "guest IPv6 prefix must be a separate subnet within the routed allocation",
+                "guest_ipv6",
             )
         interfaces += (
             f"\niface vmbr1 inet6 static\n    address {guest[1]}/{guest.prefixlen}\n"

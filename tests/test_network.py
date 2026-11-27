@@ -3,13 +3,16 @@
 
 """Check rescue inventory, installed bridge membership and NIC pinning."""
 
+import argparse
 import json
 import tomllib
 from pathlib import Path
 
 import pytest
 
+from pve_install_hetzner import guidance
 from pve_install_hetzner import hetzner_network as net
+from pve_install_hetzner.answer_files import load_answers
 
 UPLINK = "52:54:00:ab:00:01"
 SPARE = "52:54:00:ab:00:02"
@@ -227,3 +230,83 @@ def test_rescue_preferred_route_and_address(
     del routes[0]["prefsrc"]
     with pytest.raises(ValueError, match="one global IPv4"):
         net.network_config(SUBNET, None)
+
+
+def test_guide_repairs_network_with_rescue_inventory(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, routes, _ = rescue
+    routes[0]["gateway"] = "10.0.0.1"
+    args = argparse.Namespace(action="plan", answer_file=None)
+    load_answers(args)
+    args.fqdn = "pve.example.org"
+    args.ssh_public_key = "fixture"
+    args.disk = ["/dev/a", "/dev/b"]
+    answers = iter(
+        [
+            "admin@example.org",
+            "guest-subnet",
+            "203.0.113.0/24",
+            "guest-subnet",
+            "10.0.0.0/24",
+            "pin-nic",
+            f"{SPARE}=nic0",
+            "",
+            "uplink-name",
+            "wan0",
+            "",
+            "guest-subnet",
+            "10.10.10.0/24",
+            "",
+        ]
+    )
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    guidance.complete_options(
+        args,
+        interactive=True,
+        layouts=("zfs-mirror",),
+        disk_inventory=lambda: [],
+        nic_inventory=net.nic_inventory,
+        validate_network=lambda: net.network_config(
+            args.guest_subnet, args.guest_ipv6, args.uplink_name, args.pin_nic
+        ),
+    )
+    assert next(answers, None) is None
+    assert args.email == "admin@example.org"
+    assert args.pin_nic == [f"{SPARE}=nic0"]
+    assert args.guest_subnet == "10.10.10.0/24"
+    output = capsys.readouterr().out
+    for diagnostic in (
+        "RFC 1918",
+        f"enp2s0: {SPARE}",
+        "duplicate installed interface name",
+        "overlaps the uplink",
+    ):
+        assert diagnostic in output
+
+
+def test_guide_can_correct_a_pin_from_the_answer_file(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    args = argparse.Namespace(action="plan", answer_file=None)
+    load_answers(args)
+    args.email = "admin@example.org"
+    args.ssh_public_key = "fixture"
+    args.disk = ["/dev/a", "/dev/b"]
+    args.pin_nic = [f"{UPLINK}=wrong0"]
+    answers = iter(["pve.example.org", "", "pin-nic", f"{SPARE}=spare0", ""])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    guidance.complete_options(
+        args,
+        interactive=True,
+        layouts=("zfs-mirror",),
+        disk_inventory=lambda: [],
+        nic_inventory=net.nic_inventory,
+        validate_network=lambda: net.network_config(
+            args.guest_subnet, args.guest_ipv6, args.uplink_name, args.pin_nic
+        ),
+    )
+    assert args.pin_nic == [f"{SPARE}=spare0"]

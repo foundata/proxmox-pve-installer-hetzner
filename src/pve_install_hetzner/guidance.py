@@ -13,7 +13,12 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .answer_files import field_name
-from .hetzner_network import parse_nic_pin, validate_interface_name
+from .hetzner_network import (
+    NetworkOptionError,
+    guest_ipv4_network,
+    parse_nic_pin,
+    validate_interface_name,
+)
 from .storage import DEFAULT_LAYOUT, validate_disk_count
 
 type Inventory = Callable[[], Sequence[tuple[str, str]]]
@@ -63,7 +68,7 @@ def _option(
             return None
         ipaddress.IPv6Network(value)
     elif name == "guest_subnet":
-        ipaddress.IPv4Network(value)
+        guest_ipv4_network(value)
     return value
 
 
@@ -89,6 +94,7 @@ def _edit_options(
     args: argparse.Namespace,
     choices: dict[str, Sequence[str]],
     nic_inventory: Callable[[], str] | None,
+    validate_network: Callable[[], object] | None,
     disk_inventory: Inventory,
 ) -> None:
     """Review and edit the effective answer-file settings."""
@@ -104,6 +110,15 @@ def _edit_options(
                 print(f"  {option.replace('_', '-')}  {_display_setting(args, option)}")
         flag = input("Option to edit (Enter to accept): ").strip()
         if not flag:
+            try:
+                if validate_network:
+                    validate_network()
+            except NetworkOptionError as exc:
+                print(
+                    f"{exc}. Edit "
+                    + " or ".join(field_name(option) for option in exc.options)
+                )
+                continue
             return
         name = by_flag.get(flag)
         if not name:
@@ -244,6 +259,7 @@ def complete_options(
     layouts: Sequence[str],
     disk_inventory: Inventory,
     nic_inventory: Callable[[], str] | None = None,
+    validate_network: Callable[[], object] | None = None,
 ) -> None:
     """Resolve settings for a plan or install and guide incomplete terminal requests."""
     missing = [field_name(n) for n in ("fqdn", "email", "disk") if not getattr(args, n)]
@@ -303,7 +319,9 @@ def complete_options(
         _prompt_public_key(args)
     if interactive:
         while True:
-            _edit_options(args, choices, nic_inventory, disk_inventory)
+            _edit_options(
+                args, choices, nic_inventory, validate_network, disk_inventory
+            )
             if args.disk:
                 try:
                     validate_disk_count(args.layout, len(args.disk))

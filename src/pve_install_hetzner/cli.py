@@ -29,7 +29,7 @@ from .guidance import (
     read_public_key,
 )
 from .health import disk_health
-from .hetzner_network import NetworkPlan, network_config, resolvers
+from .hetzner_network import NetworkPlan, network_config, nic_inventory, resolvers
 from .pve_boot import detect_rescue_firmware, verify_installation
 from .storage import LAYOUTS, disk_setup, validate_layout
 
@@ -434,20 +434,23 @@ def main() -> None:
         p.error("install requires a terminal or explicit --unattended authorization")
     os.umask(0o077)
     guided = interactive
+
+    def selected_network() -> NetworkPlan:
+        return network_config(
+            args.guest_subnet, args.guest_ipv6, args.uplink_name, args.pin_nic
+        )
+
     complete_options(
         args,
         interactive=interactive,
         layouts=tuple(LAYOUTS),
         disk_inventory=disk_inventory,
-        nic_inventory=lambda: network_config(
-            args.guest_subnet, args.guest_ipv6, args.uplink_name, ()
-        ).preview(),
+        nic_inventory=nic_inventory,
+        validate_network=selected_network,
     )
     disks = target_disks(args.disk)
     key = read_public_key(args)
-    network = network_config(
-        args.guest_subnet, args.guest_ipv6, args.uplink_name, args.pin_nic
-    )
+    network = selected_network()
     rescue, secure_boot = detect_rescue_firmware()
     automatic = args.target_firmware == "auto"
     target = rescue if automatic else args.target_firmware
