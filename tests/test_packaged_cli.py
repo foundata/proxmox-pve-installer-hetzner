@@ -38,10 +38,11 @@ def test_prepare_uses_packaged_script(monkeypatch: pytest.MonkeyPatch) -> None:
         ),
         patch.object(Path, "is_char_device", return_value=True),
         patch.object(Path, "is_dir", return_value=True),
-        patch.object(subprocess, "run") as run,
+        patch.object(subprocess, "Popen") as spawn,
     ):
+        spawn.return_value.__enter__.return_value.returncode = 0
         cli.main()
-        (command,) = run.call_args.args
+        (command,) = spawn.call_args.args
         assert command[0] == "/bin/bash"
         assert (
             command[1].read_bytes()
@@ -53,11 +54,14 @@ def test_prepare_uses_packaged_script(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_prepare_outside_rescue(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "argv", ["pve-install-hetzner", "prepare"])
-    with patch("os.geteuid", return_value=1000), patch.object(subprocess, "run") as run:
+    with (
+        patch("os.geteuid", return_value=1000),
+        patch.object(cli, "prepare_rescue") as prepare,
+    ):
         with pytest.raises(SystemExit) as exc:
             cli.main()
         assert exc.value.code == 2
-        run.assert_not_called()
+        prepare.assert_not_called()
 
 
 def test_first_boot_hook_embeds_configuration() -> None:

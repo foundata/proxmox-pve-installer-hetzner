@@ -109,11 +109,59 @@ ordering = "before-network"
 """
 
 
-def prepare_rescue() -> None:
-    """Install missing native tools in the ephemeral rescue system."""
+def prepare_rescue(*, timeout: float = 1800) -> None:
+    """Let a running package operation finish before cancelling preparation."""
     script = resources.files("pve_install_hetzner").joinpath("prepare-rescue.sh")
-    with resources.as_file(script) as path:
-        subprocess.run(["/bin/bash", path], check=True, timeout=1800)
+    stop_reason: str | None = None
+    waiting = False
+
+    def request_stop(signum: int, _frame: FrameType | None) -> None:
+        nonlocal stop_reason
+        if stop_reason is None:
+            stop_reason = signal.Signals(signum).name
+            # Remember signals during spawn and cleanup. Interrupt only the first wait.
+            if waiting:
+                raise InterruptedError
+
+    previous = {}
+    try:
+        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            previous[sig] = signal.signal(sig, request_stop)
+        with (
+            resources.as_file(script) as path,
+            subprocess.Popen(
+                ["/bin/bash", path], stdin=subprocess.DEVNULL, start_new_session=True
+            ) as shell,
+        ):
+            try:
+                try:
+                    waiting = True
+                    if stop_reason is None:
+                        shell.wait(timeout=timeout)
+                finally:
+                    waiting = False
+            except InterruptedError:
+                if stop_reason is None:
+                    raise
+            except subprocess.TimeoutExpired:
+                stop_reason = f"{timeout:g}-second time limit"
+            if stop_reason is not None:
+                # Bash defers its TERM trap until its current foreground command exits.
+                shell.terminate()
+                print(
+                    f"Stopping rescue preparation ({stop_reason}). "
+                    "Waiting for the current command to finish.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                shell.wait()
+            elif shell.returncode:
+                raise subprocess.CalledProcessError(shell.returncode, shell.args)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+    if stop_reason is not None:
+        raise ValueError(f"rescue preparation stopped ({stop_reason})")
 
 
 def missing_dependencies(layout: str, firmware: str) -> list[str]:
