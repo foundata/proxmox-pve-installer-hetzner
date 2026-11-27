@@ -195,15 +195,21 @@ def read_public_key(args: argparse.Namespace) -> str:
     if not fields[0].startswith(("ssh-", "ecdsa-", "sk-")):
         raise ValueError("expected a public key without authorized_keys options")
     key = " ".join(fields[:2])
-    result = subprocess.run(
-        ["ssh-keygen", "-lf", "-"],
-        input=key + "\n",
-        text=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=10,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["ssh-keygen", "-lf", "-"],
+            input=key + "\n",
+            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+    except FileNotFoundError:
+        raise FileNotFoundError(
+            "OpenSSH key validation requires ssh-keygen. "
+            "Run 'pve-install-hetzner prepare' in rescue and retry."
+        ) from None
     if result.returncode:
         raise ValueError("ssh-keygen could not read this OpenSSH public key")
     return key
@@ -376,9 +382,16 @@ def password_hash(args: argparse.Namespace) -> str:
     # openssl passwd silently truncates lines beyond 256 bytes.
     if len(password.encode("utf-8")) > 256 or any(c in password for c in "\r\n\x00"):
         raise ValueError("root password must fit one line of at most 256 UTF-8 bytes")
-    return subprocess.check_output(
-        ["openssl", "passwd", "-6", "-stdin"],
-        encoding="utf-8",
-        input=password + "\n",
-        timeout=10,
-    ).strip()
+    try:
+        return subprocess.check_output(
+            ["openssl", "passwd", "-6", "-stdin"],
+            encoding="utf-8",
+            input=password + "\n",
+            timeout=10,
+        ).strip()
+    except FileNotFoundError:
+        raise FileNotFoundError(
+            "Hashing a plaintext root password requires openssl. "
+            "Run 'pve-install-hetzner prepare' in rescue and retry, "
+            "or set access.root-password-hash-file in the answer file."
+        ) from None

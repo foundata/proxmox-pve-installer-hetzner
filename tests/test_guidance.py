@@ -237,6 +237,50 @@ def test_retry_pasted_key_and_file_before_disk_selection(
     assert args.ssh_public_key == KEY
 
 
+def test_missing_key_tool_stops_guide_after_one_prompt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    args = settings(fqdn="pve.example.org", email="ops@example.org")
+    with (
+        patch("builtins.input", side_effect=[KEY]) as prompt,
+        pytest.raises(FileNotFoundError) as error,
+    ):
+        guide(args)
+    prompt.assert_called_once()
+    assert "ssh-keygen" in str(error.value) and "pve-install-hetzner prepare" in str(
+        error.value
+    )
+    captured = capsys.readouterr()
+    assert KEY not in str(error.value) + captured.out + captured.err
+
+
+def test_missing_openssl_reports_prepare_and_preserves_hash_workflow(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    password = "private test credential"
+    with (
+        patch("sys.stdin", io.StringIO(password)),
+        pytest.raises(FileNotFoundError) as error,
+    ):
+        guidance.password_hash(settings(unattended=True, root_password_file=Path("-")))
+    assert "openssl" in str(error.value) and "pve-install-hetzner prepare" in str(
+        error.value
+    )
+    assert "access.root-password-hash-file" in str(error.value)
+    with patch("sys.stdin", io.StringIO(HASH)):
+        assert (
+            guidance.password_hash(
+                settings(unattended=True, root_password_hash_file=Path("-"))
+            )
+            == HASH
+        )
+    captured = capsys.readouterr()
+    assert password not in str(error.value) + captured.out + captured.err
+    assert HASH not in str(error.value) + captured.out + captured.err
+
+
 def test_edit_file_identity_key_disks_and_credential_reference(tmp_path: Path) -> None:
     public = tmp_path / "new.pub"
     public.write_text(KEY, encoding="utf-8")
