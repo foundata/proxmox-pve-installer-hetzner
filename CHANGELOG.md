@@ -19,11 +19,24 @@ and the project adheres to
 - Package the standalone Hetzner rescue installer as the Python application
   `pve-install-hetzner`. Install it with pipx or uv and supply a TOML answer
   file to `plan` or `install`.
+- Pin the installed public uplink to `nic0` by default. Set
+  `network.uplink-name` to choose its name and `network.nic-pins` to name
+  additional physical ports.
+- Check local ISO compatibility during the preview. The 9.0-1 ISO predates the
+  required installer support for interface-name pinning.
 
 ### Added
 
-- Run `prepare` to install native rescue tools. Set `access.ssh-public-key`
-  to use an inline public key.
+- Start the terminal guide with `pve-install-hetzner`, or load a partial TOML
+  answer file. Save the reviewed settings for one server with
+  `plan --save-answer-file`.
+- Choose single-disk ZFS, a mirror, a stripe, RAID10, RAIDZ-1/2/3, or a
+  single-disk ext4 or XFS root on LVM. ZFS mirror remains the default.
+- Preview disk health and physical network ports before installation.
+- Use `--unattended` with explicit disks and a root password or password hash
+  supplied through a file or pipe.
+- Let `install` prepare missing native tools or run `prepare` separately. Use
+  `access.ssh-public-key` to supply a public key directly.
 
 ## [1.0.0] - 2026-11-26
 

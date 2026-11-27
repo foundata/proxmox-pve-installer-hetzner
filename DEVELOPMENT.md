@@ -34,8 +34,8 @@ To report an issue or submit a change, see [CONTRIBUTING.md](./CONTRIBUTING.md).
   `uv python install 3.12 3.13 3.14`.
 - For an installation test, use an expendable Hetzner server that meets the
   [rescue requirements](./README.md#installation). The CLI uses the Python
-  standard library. Its `prepare` command installs QEMU, mtools and the Proxmox
-  installer assistant in rescue.
+  standard library. The installer prepares the native rescue dependencies
+  automatically. Use `prepare` to install them separately.
 
 ## Getting started<a id="getting-started"></a><a id="work-from-a-checkout"></a>
 
@@ -58,6 +58,9 @@ Tag `v1.0.0` identifies the final standalone `pve-install` script.
 | ------------------------------------------------------------------ | -------------- |
 | [cli.py](./src/pve_install_hetzner/cli.py)                         | Parses CLI options, inspects the target disks and runs the ISO installer. |
 | [answer_files.py](./src/pve_install_hetzner/answer_files.py)       | Reads the TOML settings used to plan and install a node. |
+| [guidance.py](./src/pve_install_hetzner/guidance.py)               | Collects terminal settings, reviews supplied answers and reads root credentials. |
+| [storage.py](./src/pve_install_hetzner/storage.py)                 | Validates layout constraints and renders the storage section of the Proxmox answer file. |
+| [health.py](./src/pve_install_hetzner/health.py)                   | Reads SMART and NVMe device health for the preview. |
 | [prepare-rescue.sh](./src/pve_install_hetzner/prepare-rescue.sh)   | Installs the native dependencies for rescue. |
 | [hetzner_network.py](./src/pve_install_hetzner/hetzner_network.py) | Reads the rescue uplink and renders the installed network configuration. |
 | [first_boot.py](./src/pve_install_hetzner/first_boot.py)           | Applies the host configuration before networking starts on first boot. |
@@ -108,9 +111,20 @@ checks the source archive and installs the exact wheel with both tools.
 
 ### Test disk boots in a VM<a id="vm-boot"></a>
 
-Install a mirror on disposable disk images. Detach the ISO, cold-boot the guest,
-then check the root pool, key-based SSH and the web interface through the SSH
-tunnel.
+On a prepared KVM host, run the [boot matrix](./tests/boot_matrix.py) as root
+with a verified ISO. This example installs ext4 separately for BIOS and UEFI,
+then cold-boots each disk image with the ISO detached.
+
+```sh
+uv run --locked python tests/boot_matrix.py --iso /root/proxmox-ve.iso --layout ext4
+```
+
+Omit `--layout` to exercise every layout. Use `--work-dir` to select a
+filesystem with space for the disk images, `--disk-count` to vary the member
+count of one layout, or `--firmware uefi --sector-size 4096` for native 4K
+sectors. The matrix reverses NIC order on boot and checks the pinned names,
+bridges, route and mounted root filesystem. It checks that key-based SSH and the
+web interface work.
 
 For firmware changes, test both overrides. Start rescue in BIOS mode and install
 for UEFI, then reverse the modes. Use fresh EFI variables to exercise the
@@ -123,7 +137,10 @@ present, check that the imported root pool has the intended GUID.
 **Installation erases the selected disks.** Install the wheel on a disposable
 Hetzner server and follow [From rescue to first login](./README.md#quick-start).
 Match the serial numbers and target firmware in `plan` to the intended disks.
-Run `prepare` before `install`.
+
+Use disposable file-backed NBD disks to test the installed CLI while the host
+stays in rescue. For an unattended install, use a complete answer file
+referencing the root credential file or pipe and pass `--unattended`.
 
 For a physical boot, select the installed disk in the firmware menu. For a ZFS
 mirror, select each member in turn. After each boot, log in with the supplied
@@ -138,8 +155,10 @@ Add a regression test for the behavior you change. When adding packaged files,
 update the [distribution contents check](./tests/check_artifacts.py) and
 [test the wheel](#wheel-tests).
 
-In the change description, record the ISO, rescue and target firmware, and which
-disks were attached during each boot.
+Before exposing a new layout in the CLI, install and cold-boot it under both
+BIOS and UEFI. Include the ISO, rescue and target firmware, disk count and
+order, root filesystem and SSH result in the change description. For a mirror,
+state which disks were attached during each boot.
 
 ## Releases<a id="releases"></a><a id="validate-and-release"></a>
 
@@ -229,6 +248,9 @@ there, and a PyPI token that can publish `pve-install-hetzner`.
    uv run --locked release forge release-create "${version}" --manifest "${manifest}"
    uv run --locked release verify "${manifest}"
    ```
+
+After verifying the first public `2.0.0` release, revisit TOML installation
+profiles for repeatable server configurations.
 
 ### Resume an interrupted release<a id="resume-an-interrupted-release"></a>
 

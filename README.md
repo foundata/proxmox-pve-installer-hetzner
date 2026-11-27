@@ -1,17 +1,17 @@
-# Proxmox VE installer for Hetzner dedicated servers
+# Proxmox Virtual Environment (PVE) installer for Hetzner dedicated servers
 
 <!--
 SPDX-FileCopyrightText: foundata GmbH <https://foundata.com>
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-**Install a standalone Proxmox VE node on a two-disk ZFS boot mirror from the
-Hetzner Linux rescue system.**
+**Install a standalone Proxmox VE node on a Hetzner dedicated server directly
+from its Linux rescue system, using the original upstream ISOs.**
 
 Run
 [`pve-install-hetzner`](https://foundata.com/en/projects/proxmox-pve-installer-hetzner/)
-over SSH. Use `plan` to preview the disks, firmware and network. When you
-confirm the disk names, `install` erases both selected drives.
+over SSH for a guided installation, or use `plan` to review a TOML answer
+file before installing. Storage defaults to a ZFS mirror.
 
 <!-- rumdl-disable MD033 -->
 <!-- HTML for consistent rendering across limited platform parsers -->
@@ -33,6 +33,8 @@ confirm the disk names, `install` erases both selected drives.
 - [Installation](#installation)
 - [Usage](#usage)
   - [From rescue to first login](#quick-start)
+  - [Scripted installation](#automation)
+- [Storage layouts](#storage)
 - [Disk firmware and Secure Boot](#firmware)
 - [Network and repository settings](#network-repositories)
 - [Compatibility](#compatibility)
@@ -46,11 +48,11 @@ confirm the disk names, `install` erases both selected drives.
 
 ## Features<a id="features"></a>
 
-- Run the official Proxmox VE ISO under KVM with both selected disks passed
-  through to the installer.
-- Choose BIOS or UEFI for the disks independently of how rescue booted. Both
-  disks' boot entries select the new ZFS pool by GUID, so another drive can hold
-  a pool with the same name.
+- Run the official Proxmox VE ISO under KVM with only the selected disks passed
+  through. The rescue SSH session stays available until you reboot.
+- Choose BIOS or UEFI for the disks independently of how rescue booted. With
+  ZFS, each disk's boot entries select the new pool by GUID, so another drive
+  can hold a pool with the same name.
 - Configure the public uplink, private guest network, package sources and
   management access before networking starts on the first physical boot.
 
@@ -59,16 +61,18 @@ confirm the disk names, `install` erases both selected drives.
 The CLI runs as root in Hetzner's Debian 13 rescue system. Before rebooting,
 check that the server meets these requirements.
 
-- **Host and network.** Use an x86-64 server with KVM enabled, a single physical
-  uplink and a primary IPv4 address. Keep Secure Boot disabled so Robot rescue
+- **Host and network.** Use an x86-64 server with KVM enabled, a physical
+  public uplink and a primary IPv4 address. Additional physical NICs can be
+  pinned by MAC address. Keep Secure Boot disabled so Robot rescue
   remains available.
-- **Mirror disks.** Choose two distinct writable whole disks, each at least 16
-  GiB, with matching logical sector sizes. Rescue needs exclusive access to both
-  disks. Mounted partitions, active swap or other block devices using either
-  disk will prevent installation.
-- **Workspace and memory.** Once the source ISO is present, the rescue
-  filesystem containing `/root` must still have at least twice the ISO size plus
-  1 GiB free. QEMU needs 8 GiB of available RAM after ISO preparation.
+- **Target disks.** Choose writable whole disks of at least 16 GiB that meet
+  the [layout requirements](#storage). Native 4K-sector disks require a UEFI
+  target. Mounted partitions, active swap or other block devices using a disk
+  prevent exclusive access in rescue.
+- **Workspace and memory.** For a download, the filesystem containing `/root`
+  needs three times the ISO size plus 1 GiB free. With an existing local ISO,
+  it needs twice the ISO size plus 1 GiB. Rescue needs 8 GiB of available RAM
+  for installation.
 
 Activate **Linux 64-bit** rescue in Hetzner Robot, reboot the server and connect
 with `ssh -t root@SERVER_IP`. Install the CLI in rescue using Debian's pipx.
@@ -89,85 +93,44 @@ Python 3.13 and offered pipx through APT. For an unpublished build, see
 
 ### From rescue to first login<a id="quick-start"></a>
 
-After [installing the CLI in rescue](#installation), keep the rescue SSH session
-open for these steps.
+After [installing the CLI in rescue](#installation), start the guide in a
+terminal. If the connection is unreliable, run it inside `tmux`.
 
-1. In rescue, identify the two whole disks by model and serial number. Compare
-   their logical sector sizes (`LOG-SEC`) and note their paths under
-   `/dev/disk/by-id/`. The smaller disk limits the mirror's capacity. Check the
-   boot order if the server contains another operating system.
+```sh
+pve-install-hetzner
+```
 
-   ```sh
-   lsblk -o NAME,TYPE,SIZE,MODEL,SERIAL,LOG-SEC,FSTYPE,LABEL,MOUNTPOINTS
-   ls -l /dev/disk/by-id/
-   ```
+1. Enter the node's fully qualified hostname, notification email and OpenSSH
+   public key (paste it or enter the path to its public key file in rescue).
+   Review the defaults for storage, firmware, networking and package sources.
+   Press Enter to accept them, or type the option name to edit a value.
 
-2. Create the following `pve-install-hetzner` answer file as `pve01.toml` in
-   rescue. Enter the node's final hostname and notification email, and replace
-   both disk identifiers with the whole disks you intend to erase. Put your
-   workstation's public SSH key in `/root/admin.pub`.
+2. Select whole disks from the numbered inventory. Check the models, serial
+   numbers and capacities, then enter their numbers in the intended order. The
+   default mirror needs at least two disks. The guide leaves every disk
+   unselected until you choose it.
 
-   ```toml
-   schema-version = 1
+3. Review the plan. Check the selected disks and their SMART or NVMe health
+   reports, the disk boot mode, the uplink's MAC address and the guest bridge.
+   Compare drive warnings with the individual drive logs. Some controllers
+   cannot report health for their member drives. A blocked plan exits before
+   installation. For a Secure Boot warning, [check the firmware](#firmware)
+   and restart rescue after adjusting it.
 
-   [host]
-   fqdn = "pve01.example.org"
-   email = "ops@example.org"
-   timezone = "Europe/Berlin"
+4. Choose whether to continue (Enter cancels). Set the root password for the
+   Proxmox web login. The installer prepares any missing native tools, verifies
+   the ISO and asks you to type the displayed `ERASE` phrase with the selected
+   disk paths. **Confirming authorizes overwriting the selected disks.** Follow
+   the installation in the serial log under `/root/pve-console-*.log`.
 
-   [access]
-   ssh-public-key-file = "/root/admin.pub"
+5. When the installer reports success, reboot with `systemctl reboot` and
+   select an installation disk in the firmware mode it printed. Rescue and
+   the installed system have different SSH host keys. If SSH reports a change,
+   verify the new fingerprint from the Hetzner KVM console with
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 
-   [storage]
-   disks = [
-     "/dev/disk/by-id/ata-FIRST_DISK_SERIAL",
-     "/dev/disk/by-id/ata-SECOND_DISK_SERIAL",
-   ]
-
-   [installation]
-   target-firmware = "auto"
-   ```
-
-   To paste the OpenSSH public key directly into the file, replace
-   `ssh-public-key-file` with `ssh-public-key` and its full public key line.
-
-   Run `plan` to inspect disk identities, firmware, uplink and guest routing.
-   Set `target-firmware` to `bios` or `uefi` if the disks must boot in a
-   different mode from rescue.
-   If SSH is unreliable, use a persistent terminal such as `tmux`.
-
-   ```sh
-   pve-install-hetzner plan --answer-file pve01.toml
-   ```
-
-   Match both serial numbers in the plan to the drives from step 1. Check
-   `Disk boot mode` against the mode you intend to use, then review the uplink
-   MAC, addresses, gateway and guest bridge.
-
-   If the plan prints **`Installation blocked`**, stop here. To clear the Secure
-   Boot warning, disable Secure Boot in firmware,
-   [boot into rescue and install the CLI again](#installation), then repeat the
-   preview.
-
-3. Once the plan matches the intended disks, firmware and network, run the
-   following command in rescue. It installs the native tools in rescue, then
-   starts the installer. Enter a fresh root password for the web login and
-   confirm the two disks you intend to **erase**.
-
-   ```bash
-   pve-install-hetzner prepare && pve-install-hetzner install --answer-file pve01.toml
-   ```
-
-   Follow the installation in the serial log under `/root/pve-console-*.log`.
-
-4. Once the installer confirms success on both boot partitions, reboot with
-   `systemctl reboot` and select either mirror disk in the mode printed by the
-   installer. Rescue and the installed system have different SSH host keys.
-   The Hetzner KVM console can display the installed fingerprint with
-   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` if SSH reports a change.
-
-   On your workstation, open an SSH tunnel to the installed server using your
-   SSH key. Replace `SERVER_IP` with the server's IP address.
+   On your workstation, replace `SERVER_IP` with the server's address and
+   open the SSH tunnel using your key.
 
    ```sh
    ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
@@ -178,10 +141,112 @@ open for these steps.
    set during installation. The PVE web and SPICE proxies listen on loopback.
    Root SSH uses public-key authentication.
 
+### Scripted installation<a id="automation"></a>
+
+Use a `pve-install-hetzner` answer file to share settings across servers.
+Save this partial example as `fleet.toml` in rescue and put your workstation's
+public SSH key in `keys/admin.pub` beside it. Relative file paths resolve from
+the directory containing the TOML file.
+
+```toml
+schema-version = 1
+
+[host]
+email = "ops@example.org"
+timezone = "Europe/Berlin"
+
+[access]
+ssh-public-key-file = "keys/admin.pub"
+
+[storage]
+layout = "zfs-mirror"
+
+[network]
+guest-subnet = "192.168.20.0/24"
+```
+
+Use `pve-install-hetzner plan --answer-file fleet.toml` for a preview. To keep
+the reviewed settings for one server, choose a separate output file. On a
+terminal, enter the missing hostname and choose the disks in order. The guide
+prompts for missing required values individually, groups optional settings and
+lets you edit supplied values during review.
+
+```sh
+pve-install-hetzner plan --answer-file fleet.toml --save-answer-file pve01.toml
+```
+
+Check disk serial numbers, firmware, MAC addresses and routes. A plan leaves
+the installation disks untouched and never reads the root credential. The
+saved file contains the reviewed settings and any credential references.
+Install from the reviewed node file when ready.
+
+```sh
+pve-install-hetzner install --answer-file pve01.toml
+```
+
+The TOML tables group these settings. Omit `schema-version` or set it to the
+integer `1` at the top of the file.
+
+- **Host** (`[host]`) holds `fqdn`, `email` and `timezone`.
+- **Access** (`[access]`) takes either `ssh-public-key` or
+  `ssh-public-key-file`. Use `root-password-hash-file` or `root-password-file`
+  for the root credential.
+- **Storage** (`[storage]`) takes a `layout` and an ordered `disks` array of
+  whole-disk paths. Prefer the stable names under `/dev/disk/by-id/`.
+- **Installation** (`[installation]`) holds `target-firmware`, `repository`
+  and an optional local `iso` path.
+- **Network** (`[network]`) holds `uplink-name`, `guest-subnet` and optional
+  `guest-ipv6`. In `[network.nic-pins]`, map each additional port's quoted MAC
+  address to its installed name. The installer discovers the public addresses,
+  gateways and uplink MAC in rescue.
+
+For an unattended installation, set `root-password-hash-file` in the existing
+`[access]` table to the path of a file containing one Linux crypt hash, such
+as a SHA-512 crypt or yescrypt hash. Alternatively, set `root-password-file`
+to the path of a one-line plaintext password. Keep the credential file
+readable only by root. Either credential reference accepts `"-"` for standard
+input. Passwords and hashes belong in the credential source.
+
+**Passing `--unattended` explicitly authorizes erasure without a terminal
+prompt for this invocation.** Supply a complete node file with the ordered
+disks and one credential reference.
+
+```sh
+pve-install-hetzner install --answer-file pve01.toml --unattended
+```
+
+An unattended installation leaves the machine in rescue until you reboot it.
+
+Use `prepare` to install the native tools separately if
+you want them ready in advance.
+
+## Storage layouts<a id="storage"></a>
+
+In `[storage]`, set `layout` and list whole-disk paths in the `disks` array in
+the intended order.
+
+|         Layout         |        Disks        | Installed storage |
+| ---------------------- | ------------------- | ----------------- |
+| `zfs-mirror` (default) | 2 or more           | ZFS mirror. Each member holds a complete copy. |
+| `zfs-single`           | 1                   | Single-device ZFS pool. |
+| `ext4` or `xfs`        | 1                   | ext4 or XFS root filesystem on LVM. |
+| `zfs-stripe`           | 2 or more           | ZFS stripes data across the selected disks. Failure of any member loses the pool. |
+| `zfs-raid10`           | Even count, 4 to 26 | ZFS stripes data across mirrored pairs. Consecutive entries in `storage.disks` form a pair. |
+| `zfs-raidz1`           | 3 or more           | ZFS RAIDZ with single parity. |
+| `zfs-raidz2`           | 4 or more           | ZFS RAIDZ with double parity. |
+| `zfs-raidz3`           | 5 or more           | ZFS RAIDZ with triple parity. |
+
+All selected disks must have the same logical sector size. For mirrors and
+RAIDZ, each disk's capacity must be within 10% of the first disk's capacity.
+For RAID10 this tolerance applies within each mirrored pair. The native LVM
+layouts name their volume group `pve`. First boot with a second attached
+volume group named `pve` has no test coverage.
+See [how to test a storage layout](./DEVELOPMENT.md#vm-boot).
+
 ## Disk firmware and Secure Boot<a id="firmware"></a>
 
-`installation.target-firmware` selects the bootloader installed on **both**
-mirror disks. The default is `auto`. Both `plan` and `install` print how rescue
+`installation.target-firmware` selects the bootloader installed on the target
+disks. The default is `auto`. Both `plan` and `install` print how rescue
 started, the resolved disk mode and the mode to select on the next physical
 boot.
 
@@ -198,28 +263,31 @@ hardware). Some Hetzner models support UEFI only.
 [Hetzner UEFI guide](https://docs.hetzner.com/robot/dedicated-server/operating-systems/uefi/)
 
 **Keep Secure Boot disabled for a UEFI target.** Hetzner documents that enabling
-it prevents Robot rescue from starting. This installer supports the standard
-Proxmox ZFS boot chain with Secure Boot off. The UEFI installation uses
+it prevents Robot rescue from starting. Use the standard Proxmox boot chain
+with Secure Boot off. The UEFI installation uses
 temporary EFI variables and checks the fallback loader at `EFI/BOOT/BOOTX64.EFI`
 on each disk. Physical firmware decides whether to list these disks
 automatically. A Secure Boot deployment would require a verified signed boot
 chain on each member.
 [Hetzner Secure Boot guidance](https://docs.hetzner.com/robot/dedicated-server/operating-systems/uefi/#secure-boot-support)
 
-If UEFI rescue reports Secure Boot **enabled**, `plan` still works and
-`install` stops before erasure. If EFI variables are unreadable, the plan
+If UEFI rescue reports Secure Boot **enabled**, both commands report a blocked
+installation and exit unsuccessfully. If EFI variables are unreadable, the plan
 reports **unknown**. Legacy BIOS rescue cannot observe the UEFI setting.
 In either case, check the setting in firmware before booting a UEFI target.
 
 For a BIOS target, the installer checks the MBR bootstrap, the GPT BIOS boot
 partition and the GRUB configuration on each disk. In both modes it reads the
-boot entries back and checks that they select the installed mirror's pool GUID.
+ZFS boot entries back and checks that they select the installed pool's GUID.
+For LVM targets it reads the installed filesystem, GRUB configuration, kernel
+and initramfs directly from the selected disk.
 
 ## Network and repository settings<a id="network-repositories"></a>
 
 |      Setting      | Installed configuration |
 | ----------------- | ----------------------- |
-| Public uplink     | The rescue NIC's MAC is pinned to `uplink0`. The host uses `vmbr0` with its main IPv4 as a /32, a host route to the gateway and an optional global IPv6 address. Upstream DNS comes from rescue. |
+| Public uplink     | The physical NIC carrying the rescue IPv4 default route is pinned by MAC to `nic0`. Set `network.uplink-name` to choose its installed name. The host uses `vmbr0` with its main IPv4 as a /32, a host route to the gateway and an optional global IPv6 address. Upstream DNS comes from rescue. |
+| Additional NICs   | In `[network.nic-pins]`, use one entry per spare physical port, such as `"02:00:00:00:00:02" = "nic1"`. Unmapped ports retain their normal names. Only the public uplink joins `vmbr0`. |
 | Private guests    | Attach guests to `vmbr1`. The default is `192.168.20.0/24`, with gateway `192.168.20.1` and outbound IPv4 masquerading. Configure guest addresses and DNS statically. Set `network.guest-subnet` for a different RFC 1918 network. |
 | Routed guest IPv6 | Set `network.guest-ipv6` to a subprefix of the server's routed allocation that excludes the host address. Assign guests addresses from that prefix and use its first host address as their gateway. Inbound IPv6 is routable. Configure guest firewall policy before exposing services. |
 | Package updates   | The default enables the signed `pve-no-subscription` repository. Set `repository = "enterprise"` in `[installation]` with a Proxmox subscription. Debian's installed sources are preserved. |
@@ -237,13 +305,14 @@ enabling a default drop policy.
 
 By default, the packaged installer downloads the Proxmox VE 9.3-1 ISO. That
 image was tested in BIOS and UEFI modes. The installer also recognizes the
-9.0-1, 9.1-1 and 9.2-1 images by checksum. Installation with those three images
-is untested.
+9.1-1 and 9.2-1 images by checksum. Both remain untested. It recognizes the
+9.0-1 checksum and stops before preparing that ISO. The native installer
+gained the interface-name pinning feature this tool requires in 9.1-1.
+[Proxmox answer-file format changes](https://pve.proxmox.com/wiki/Automated_Installation#Answer_file_format_changes)
 
 To use local amd64 installation media, set `iso` to its path in
-`[installation]`. `plan` displays the path. `install` verifies the file
-against the pinned SHA-256 digests before preparing the ISO, so you can rename
-the file.
+`[installation]`. Both commands verify the local file by SHA-256
+before preparing native tools or writing to disks. You can rename the ISO.
 
 The earlier standalone installer was tested with Proxmox VE 8.2-1 in Debian 12
 rescue VMs.
@@ -265,8 +334,7 @@ shell.
 ```sh
 pveversion
 if test -d /sys/firmware/efi; then echo UEFI; else echo BIOS; fi
-zpool status -P rpool
-proxmox-boot-tool status
+findmnt -n -o SOURCE,FSTYPE /
 ip -br address
 ip route
 ip -6 route
@@ -279,10 +347,12 @@ On a healthy installation, expect these results.
 
 - The firmware check prints `BIOS` or `UEFI` to match the selected disk boot
   mode.
-- `zpool status -P rpool` shows an `ONLINE` mirror with both intended disk
-  members `ONLINE`.
-- `proxmox-boot-tool status` lists a boot partition for each mirror disk. To
-  match the reported UUIDs to the disks, run `lsblk -o NAME,MODEL,SERIAL,UUID`.
+- For a ZFS root, `zpool status -P rpool` shows the selected layout with all
+  intended members `ONLINE`. Use `proxmox-boot-tool status` to list the boot
+  partitions and `lsblk -o NAME,MODEL,SERIAL,UUID` to match them to disks.
+- For an LVM root, `findmnt` shows the chosen filesystem on
+  `/dev/mapper/pve-root`. Run `lvs -o vg_name,lv_name,devices` to check its
+  backing disk.
 - `ss -lnt` shows the web proxy listening on `127.0.0.1:8006`.
 
 ### Troubleshooting<a id="troubleshooting"></a>
@@ -291,13 +361,14 @@ On a healthy installation, expect these results.
 
 - **The installer stopped.** Check the error in the rescue terminal. If
   `install` printed a serial log path (`/root/pve-console-*.log`), inspect that
-  file before rebooting. Rerunning `install` asks for disk confirmation again
-  and erases both drives if you confirm.
+  file before rebooting. A fresh installation overwrites the selected disks.
+  Check the selection again before retrying.
 - **Proxmox booted, but SSH is unreachable.** From the Hetzner KVM console, run
   `journalctl -b -u proxmox-first-boot-network-pre -u networking`. Compare the
-  MAC address of `uplink0` and the routes on `vmbr0` with the plan.
-- **Another OS booted.** Use the firmware's one-time boot menu to select one of
-  the two target disks in the [planned firmware mode](#firmware).
+  MAC address of the pinned uplink (`nic0` by default) and the routes on
+  `vmbr0` with the plan.
+- **Another OS booted.** Use the firmware's one-time boot menu to select an
+  installation disk in the [planned firmware mode](#firmware).
 - **The mirror is missing from the boot menu.** Check the firmware mode on the
   KVM console. For UEFI, confirm Secure Boot is disabled and follow the
   [UEFI boot entry instructions](#missing-uefi-entries).
