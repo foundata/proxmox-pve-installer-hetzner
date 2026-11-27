@@ -303,7 +303,20 @@ for port in 8006 3128; do
     done
 done
 """
-            subprocess.run([*ssh, checks], check=True, timeout=120)
+            try:
+                subprocess.run([*ssh, checks], check=True, timeout=120)
+            except subprocess.CalledProcessError:
+                subprocess.run(
+                    [
+                        *ssh,
+                        "systemctl --no-pager -l status spiceproxy.service pveproxy.service; "
+                        "systemctl list-jobs --no-pager; ss -H -lnt; "
+                        "journalctl -b --no-pager -u proxmox-first-boot-network-pre "
+                        "-u spiceproxy -u pveproxy -n 60",
+                    ],
+                    timeout=20,
+                )
+                raise
             if layout.startswith("zfs-"):
                 status = subprocess.check_output(
                     [*ssh, "zpool status rpool"], text=True, timeout=15
@@ -378,7 +391,10 @@ def run_case(
         files = cli.target_files(
             args, network.address, network.interfaces, network.sysctl
         )
-        # Only the rescue hardware discovery is replaced with this disposable inventory.
+        # The restricted guest has no upstream DNS. A local refusal lets the
+        # first-boot template update finish before systemd starts the SPICE proxy.
+        files["/etc/resolv.conf"] = "nameserver 127.0.0.1\n"
+        # Use the disposable inventory when the installer rechecks its targets.
         with (
             patch.object(cli, "target_disks", image_targets),
             patch.object(cli, "network_config", return_value=network),
