@@ -11,6 +11,16 @@ from pathlib import Path
 from typing import Any
 
 
+def _counter(value: object) -> int | None:
+    """Read a nonnegative integer from an optional drive telemetry field."""
+    if isinstance(value, str):
+        try:
+            value = int(value, 16 if value.lower().startswith("0x") else 10)
+        except ValueError:
+            return None
+    return value if type(value) is int and value >= 0 else None
+
+
 def nvme_warnings(log: dict[str, Any]) -> list[str]:
     """Interpret the NVMe fields common to smartctl and nvme-cli."""
     warnings = []
@@ -20,54 +30,65 @@ def nvme_warnings(log: dict[str, Any]) -> list[str]:
         ("percentage_used", "estimated endurance used (%)", 100),
         ("percent_used", "estimated endurance used (%)", 100),
     ):
-        if field in log:
-            value = int(str(log[field]), 0)
-            if value >= threshold:
-                warnings.append(f"{label}: {value}")
+        value = _counter(log.get(field))
+        if value is not None and value >= threshold:
+            warnings.append(f"{label}: {value}")
     return warnings
+
+
+def _smartctl_health(status: int, stdout: bytes) -> str | None:
+    """Retain the device-wide result even if individual attributes are unreadable."""
+    warnings = []
+    if status > 0 and status & 0xF8:
+        warnings.append(f"smartctl reported health or error-log flags (0x{status:02x})")
+    try:
+        data = json.loads(stdout)
+    except (ValueError, UnicodeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    overall = data.get("smart_status")
+    passed = overall.get("passed") if isinstance(overall, dict) else None
+    if passed is False:
+        warnings.append("SMART health check failed")
+    nvme = data.get("nvme_smart_health_information_log")
+    if isinstance(nvme, dict):
+        warnings.extend(nvme_warnings(nvme))
+    ata = data.get("ata_smart_attributes")
+    table = ata.get("table") if isinstance(ata, dict) else None
+    if isinstance(table, list):
+        for attr in table:
+            if not isinstance(attr, dict) or attr.get("id") not in (5, 197, 198):
+                continue
+            raw = attr.get("raw")
+            value = _counter(raw.get("value")) if isinstance(raw, dict) else None
+            if value:
+                label = attr.get("name") or f"ATA attribute {attr['id']}"
+                warnings.append(f"{label}: {value}")
+    if warnings:
+        return "WARNING: " + ", ".join(warnings)
+    if status == 0 and passed is True:
+        return "SMART health check passed"
+    return None
 
 
 def disk_health(disk: Path) -> str:
     """Read a SMART or NVMe log without running tests or changing drive settings."""
-    unknown = "Drive health unavailable (the controller may hide member health)"
-    try:
-        if shutil.which("smartctl"):
+    if shutil.which("smartctl"):
+        try:
             report = subprocess.run(
                 ["smartctl", "-j", "-a", disk],
                 capture_output=True,
                 timeout=15,
                 check=False,
             )
-            data = json.loads(report.stdout or b"{}")
-            warnings = nvme_warnings(data.get("nvme_smart_health_information_log", {}))
-            if data.get("smart_status", {}).get("passed") is False:
-                warnings.append("SMART health check failed")
-            for attr in data.get("ata_smart_attributes", {}).get("table", []):
-                if attr["id"] in (5, 197, 198) and attr["raw"]["value"]:
-                    warnings.append(f"{attr['name']}: {attr['raw']['value']}")
-            if report.returncode & 0xF8:
-                warnings.append(
-                    f"smartctl reported health or error-log flags (0x{report.returncode:02x})"
-                )
-            if warnings:
-                return "WARNING: " + ", ".join(warnings)
-            if (
-                not report.returncode
-                and data.get("smart_status", {}).get("passed") is True
-            ):
-                return "SMART health check passed"
-    except (
-        OSError,
-        subprocess.SubprocessError,
-        ValueError,
-        KeyError,
-        TypeError,
-        AttributeError,
-    ):
-        # Some controllers expose only the native NVMe health page.
-        pass
-    try:
-        if re.fullmatch(r"nvme\d+n\d+", disk.name) and shutil.which("nvme"):
+        except (OSError, subprocess.SubprocessError):
+            pass  # Some controllers expose only the native NVMe health page.
+        else:
+            if result := _smartctl_health(report.returncode, report.stdout):
+                return result
+    if re.fullmatch(r"nvme\d+n\d+", disk.name) and shutil.which("nvme"):
+        try:
             log = json.loads(
                 subprocess.check_output(
                     ["nvme", "smart-log", "-o", "json", disk],
@@ -75,20 +96,12 @@ def disk_health(disk: Path) -> str:
                     stderr=subprocess.DEVNULL,
                 )
             )
-            if "critical_warning" in log:
-                warnings = nvme_warnings(log)
-                return (
-                    "WARNING: " + ", ".join(warnings)
-                    if warnings
-                    else "NVMe health log reports no critical warning"
-                )
-    except (
-        OSError,
-        subprocess.SubprocessError,
-        ValueError,
-        KeyError,
-        TypeError,
-        AttributeError,
-    ):
-        return unknown
-    return unknown
+        except (OSError, subprocess.SubprocessError, ValueError):
+            log = None
+        if isinstance(log, dict):
+            warnings = nvme_warnings(log)
+            if warnings:
+                return "WARNING: " + ", ".join(warnings)
+            if _counter(log.get("critical_warning")) == 0:
+                return "NVMe health log reports no critical warning"
+    return "Drive health unavailable (the controller may hide member health)"
