@@ -153,22 +153,30 @@ def _choose_timezone(current: str) -> str:
         followup = False
 
 
-def _display_setting(args: argparse.Namespace, name: str) -> str:
-    if name == "ssh_key":
-        return str(
-            args.ssh_key
-            or ("Inline public key" if args.ssh_public_key else "not selected")
+def _setting_label(args: argparse.Namespace, name: str) -> str:
+    label = _LABELS[name]
+    if name == "disk" and args.disk:
+        return label + "".join(
+            f"\n  {i}: {path}" for i, path in enumerate(args.disk, 1)
         )
-    if name == "credential":
+    if name == "web_access":
+        value = WEB_ACCESS[args.web_access]
+    elif name == "ssh_key":
+        value = args.ssh_key or (
+            "Inline public key" if args.ssh_public_key else "not selected"
+        )
+    elif name == "credential":
         if args.root_password_hash_file:
-            return f"Hash file: {args.root_password_hash_file}"
-        if args.root_password_file:
-            return f"Password file: {args.root_password_file}"
-        return "Prompt at installation"
-    value = getattr(args, name)
-    if isinstance(value, list):
-        value = " ".join(value)
-    return str(value or ("download" if name == "iso" else "none"))
+            value = f"Hash file: {args.root_password_hash_file}"
+        elif args.root_password_file:
+            value = f"Password file: {args.root_password_file}"
+        else:
+            value = "Prompt at installation"
+    else:
+        value = getattr(args, name)
+        if isinstance(value, list):
+            value = " ".join(value)
+    return f"{label:24} {value or ('download' if name == 'iso' else 'none')}"
 
 
 def _edit_credential(args: argparse.Namespace) -> None:
@@ -228,10 +236,7 @@ def edit_settings(
         rows = [terminal.Row("continue", "Continue with these settings")]
         for group, names in _OPTION_GROUPS.items():
             for name in names:
-                shown = _display_setting(args, name)
-                if name == "web_access":
-                    shown = WEB_ACCESS[shown]
-                rows.append(terminal.Row(name, f"{_LABELS[name]:24} {shown}", group))
+                rows.append(terminal.Row(name, _setting_label(args, name), group))
         name = terminal.choose("Installation settings", rows, "continue")
         if name == "continue":
             try:

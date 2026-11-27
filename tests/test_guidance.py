@@ -382,7 +382,9 @@ def test_plain_prompt_separates_question_input_and_next_message(
     assert capsys.readouterr().err == "Next step\n"
 
 
-def test_edit_file_identity_key_disks_and_credential_reference(tmp_path: Path) -> None:
+def test_edit_file_identity_key_disks_and_credential_reference(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     public = tmp_path / "new.pub"
     public.write_text(KEY, encoding="utf-8")
     source = tmp_path / "answers.toml"
@@ -420,6 +422,12 @@ def test_edit_file_identity_key_disks_and_credential_reference(tmp_path: Path) -
     assert (args.fqdn, args.email) == ("after.example.org", "new@example.org")
     assert args.ssh_key == public and args.ssh_public_key is None
     assert args.disk == [DISKS[1][0], DISKS[0][0]]
+    menu = capsys.readouterr().err
+    for first, second in (DISKS, DISKS[::-1]):
+        assert (
+            f"Installation disks (in order)\n  1: {first[0]}\n  2: {second[0]}\n"
+            in menu
+        )
     assert (
         args.root_password_hash_file == credential and args.root_password_file is None
     )

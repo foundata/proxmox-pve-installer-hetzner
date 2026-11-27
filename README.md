@@ -132,8 +132,7 @@ pve-install-hetzner
    **Confirming authorizes overwriting the selected disks.** Follow the
    installation in the serial log under `/root/pve-console-*.log`.
 
-5. When the installer reports success, reboot with `systemctl reboot` and
-   select an installation disk in the firmware mode it printed.
+5. When the installer reports success, reboot with `systemctl reboot`.
 
 6. Open the web interface from your workstation and sign in as `root@pam` with
    the root password you set during installation. Use the address printed by
@@ -271,9 +270,8 @@ See [how to test a storage layout](./DEVELOPMENT.md#vm-boot).
 ## Disk firmware and Secure Boot<a id="firmware"></a>
 
 `installation.target-firmware` selects the bootloader installed on the target
-disks. The default is `auto`. Both `plan` and `install` print how rescue
-started, the resolved disk mode and the mode to select on the next physical
-boot.
+disks. The default is `auto`. Both `plan` and `install` show how rescue
+started and which boot mode the installed disks require.
 
 | Rescue started in | `auto` (default) | `bios` | `uefi` |
 | ----------------- | ---------------- | ------ | ------ |
@@ -281,9 +279,9 @@ boot.
 | UEFI              | UEFI             | BIOS   | UEFI   |
 
 For example, if rescue used legacy PXE and you intend to boot the disks with
-UEFI, set `target-firmware = "uefi"` in `[installation]`. Confirm the server
-supports the selected mode and use its firmware setup or one-time boot menu to
-select the disk. A BIOS target requires legacy boot support (CSM on UEFI
+UEFI, set `target-firmware = "uefi"` in `[installation]`. Before installing,
+confirm the server is configured to boot its disks in the selected mode.
+A BIOS target requires legacy boot support (CSM on UEFI
 hardware). Some Hetzner models support UEFI only.
 [Hetzner UEFI guide](https://docs.hetzner.com/robot/dedicated-server/operating-systems/uefi/)
 

@@ -201,12 +201,19 @@ class FirmwareCliTest(unittest.TestCase):
         for options, mode in [
             ([], "public"),
             (['access.web = "public"'], "public"),
+            (
+                ['access.web = "allowlist"', 'access.web-allow-from = ["192.0.2.10"]'],
+                "allowlist",
+            ),
             (['access.web = "ssh-tunnel"'], "ssh-tunnel"),
         ]:
             with self.subTest(options=options):
                 plan = self.cli("plan", *options)
                 self.assertIn("Web interface access", plan)
                 result = self.cli("install", *options)
+                self.assertIn("\n\nInstaller finished. Reboot the server.\n", result)
+                self.assertNotIn("Select an installation disk", result)
+                self.assertIn("\n\nSign in as root@pam", result)
                 files = self.install.call_args.args[3]
                 config = files["/etc/default/pveproxy"]
                 self.assertIn("LISTEN_IP=127.0.0.1", config)
@@ -216,15 +223,19 @@ class FirmwareCliTest(unittest.TestCase):
                     self.assertIn("Environment=PVE_WEB_ACCESS=public", files[override])
                     self.assertIn("https://192.0.2.1:8006/", result)
                     self.assertNotIn("ssh -N", result)
+                elif mode == "allowlist":
+                    self.assertIn("from an allowed source (192.0.2.10).", result)
+                    self.assertIn("https://192.0.2.1:8006/", result)
                 else:
                     self.assertIn("SSH tunnel only (loopback)", plan)
                     self.assertNotIn(override, files)
+                    self.assertNotIn("https://192.0.2.1:8006/", result)
+                if mode != "public":
+                    self.assertIn("\n\nTo connect through SSH", result)
                     self.assertIn(
                         "ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@192.0.2.1", result
                     )
                     self.assertIn("https://localhost:8006/", result)
-                    self.assertNotIn("https://192.0.2.1:8006/", result)
-                self.assertIn("root@pam", result)
 
     def test_secure_boot_enabled_blocks_install_even_with_bios_override(self) -> None:
         self.detect.return_value = ("uefi", "enabled")

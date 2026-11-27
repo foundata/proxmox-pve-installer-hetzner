@@ -430,7 +430,8 @@ def install(
             prefix="pve-console-", suffix=".log", dir="/root", delete=False
         ) as log:
             terminal.phase(
-                f"Installing Proxmox VE. Follow the serial log with tail -f {log.name}"
+                "Installing Proxmox VE. Allow at least 3 minutes.\n"
+                f"Follow the serial log (e.g. in another SSH session) with tail -f {log.name}"
             )
             with subprocess.Popen([*qemu, "-serial", f"file:{log.name}"]) as vm:
                 limit_seconds = 45 * 60
@@ -526,14 +527,13 @@ def review_plan(
     *,
     guided: bool,
     parser: argparse.ArgumentParser,
-) -> tuple[list[TargetDisk], str, str, dict[str, str]]:
+) -> tuple[list[TargetDisk], str, dict[str, str]]:
     """Inspect the selected hardware and validate the exact plan being displayed."""
     disks = target_disks(args.disk)
     rescue, secure_boot = detect_rescue_firmware()
     automatic = args.target_firmware == "auto"
     target = rescue if automatic else args.target_firmware
     selection = "automatic" if automatic else "explicit override"
-    next_boot = f"Select an installation disk in {FIRMWARE_NAMES[target]} mode"
     emit = terminal.tell if guided else print
     if guided:
         terminal.tell("")
@@ -550,7 +550,10 @@ def review_plan(
     emit(
         f"Target Secure Boot     {'Must be disabled' if target == 'uefi' else 'Not applicable to BIOS'}"
     )
-    emit(f"Next physical boot     {next_boot}")
+    if target != rescue:
+        emit(
+            f"The server must be configured to boot its disks in {FIRMWARE_NAMES[target]} mode."
+        )
     if guided:
         terminal.tell("")
         terminal.heading("Disks in installation order")
@@ -607,7 +610,7 @@ def review_plan(
         )
     except ValueError as exc:
         parser.exit(1, f"Installation blocked: {exc}\n")
-    return disks, target, next_boot, files
+    return disks, target, files
 
 
 def main() -> None:
@@ -656,9 +659,7 @@ def main() -> None:
         key = read_public_key(args, announce=guided and supplied_key)
         supplied_key = False
         network = selected_network()
-        disks, target, next_boot, files = review_plan(
-            args, network, guided=guided, parser=p
-        )
+        disks, target, files = review_plan(args, network, guided=guided, parser=p)
         if not guided:
             break
         action = review_action(args.action, network)
@@ -708,7 +709,8 @@ def main() -> None:
         install(args, disks, network, files, key, hashed, target)
         terminal.phase("Checking installed boot files")
         verify_installation(args.layout, [path for path, _ in disks], target)
-    print(f"Installer finished. Reboot the server. {next_boot}.")
+    reboot = terminal.style("Reboot the server.", "1", stream=sys.stdout)
+    print(f"\nInstaller finished. {reboot}")
     if args.web_access != "ssh-tunnel":
         source = (
             f" from an allowed source ({', '.join(args.web_allow_from)})"
@@ -722,11 +724,11 @@ def main() -> None:
         if args.web_access == "ssh-tunnel":
             print("The web interface is restricted to loopback.")
         print(
-            "To connect through SSH, run on your workstation:\n"
+            "\nTo connect through SSH, run on your workstation:\n"
             f"ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@{network.address}\n"
             "Leave the tunnel open and browse to https://localhost:8006/."
         )
-    print("Sign in as root@pam with the root password you set during installation.")
+    print("\nSign in as root@pam with the root password you set during installation.")
 
 
 def interrupted(signum: int, _frame: FrameType | None) -> None:

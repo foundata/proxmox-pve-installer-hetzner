@@ -10,6 +10,7 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib.metadata import version
+from typing import TextIO
 
 from prompt_toolkit import Application, PromptSession
 from prompt_toolkit.formatted_text import StyleAndTextTuples
@@ -35,9 +36,9 @@ def keyboard() -> bool:
     )
 
 
-def _style(text: str, code: str) -> str:
+def style(text: str, code: str, *, stream: TextIO) -> str:
     if (
-        sys.stderr.isatty()
+        stream.isatty()
         and os.environ.get("TERM") != "dumb"
         and "NO_COLOR" not in os.environ
     ):
@@ -59,7 +60,7 @@ def tell(text: str) -> None:
 
 
 def heading(text: str) -> None:
-    tell(_style(text, "1"))
+    tell(style(text, "1", stream=sys.stderr))
 
 
 def _question(label: str, *, followup: bool = False) -> None:
@@ -72,11 +73,11 @@ def _question(label: str, *, followup: bool = False) -> None:
 
 def phase(text: str) -> None:
     verb, space, rest = text.partition(" ")
-    tell("» " + _style(verb, "1;32") + space + rest)
+    tell("» " + style(verb, "1;32", stream=sys.stderr) + space + rest)
 
 
 def problem(text: str) -> None:
-    tell(_style("! ", "1;33") + text)
+    tell(style("! ", "1;33", stream=sys.stderr) + text)
 
 
 def welcome(*, preview: bool) -> None:
