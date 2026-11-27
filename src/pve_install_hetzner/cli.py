@@ -778,7 +778,8 @@ def main() -> None:
             print("The web interface is restricted to loopback.")
         print(
             "\nTo connect through SSH, run on your workstation:\n"
-            f"ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@{network.address}\n"
+            f"ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@{network.address}\n"
+            "Use the private key matching the public key you supplied during installation.\n"
             "Leave the tunnel open and browse to https://localhost:8006/."
         )
     print("\nSign in as root@pam with the root password you set during installation.")

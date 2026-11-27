@@ -146,11 +146,13 @@ pve-install-hetzner
      incoming traffic, allow TCP 8006 from your administration network.
    - **Allowlist.** Open the same HTTPS address from one of your configured
      source addresses or networks. You can also connect through the SSH tunnel.
-   - **SSH tunnel only.** Run the following command with your SSH key. Leave
-     it running and open <https://localhost:8006/> in your browser.
+   - **SSH tunnel only.** On your workstation, replace `~/.ssh/your-private-key`
+     with the path to the private key matching the public key you supplied
+     during installation. Leave the tunnel open and browse to
+     <https://localhost:8006/>.
 
      ```sh
-     ssh -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
+     ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
      ```
 
    Replace `SERVER_IP` with the server's address. Root SSH requires your key
