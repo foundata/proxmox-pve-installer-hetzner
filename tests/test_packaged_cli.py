@@ -112,6 +112,41 @@ def test_workspace_accounts_for_download() -> None:
     cli.check_workspace(4 * GIB, GIB, download=True)
 
 
+def test_iso_directory_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(cli.ISO_BASE_URL_ENV, raising=False)
+    assert (
+        cli.iso_download_url()
+        == f"https://enterprise.proxmox.com/iso/{cli.DEFAULT_ISO}"
+    )
+    for base in ("https://mirror.example.org", "https://[::1]:8443/cache/isos"):
+        for suffix in ("", "/"):
+            monkeypatch.setenv(cli.ISO_BASE_URL_ENV, base + suffix)
+            assert cli.iso_download_url() == f"{base}/{cli.DEFAULT_ISO}"
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "",
+        "mirror.example.org",
+        "http://mirror.example.org/iso",
+        "https:///iso",
+        "https://mirror.example.org:invalid",
+        "https://mirror.example.org/cache\n",
+        "https://user:secret@mirror.example.org",
+        "https://mirror.example.org/?key=secret",
+        "https://mirror.example.org/iso#fragment",
+    ],
+)
+def test_invalid_iso_directory_is_reported(
+    monkeypatch: pytest.MonkeyPatch, base: str
+) -> None:
+    monkeypatch.setenv(cli.ISO_BASE_URL_ENV, base)
+    with pytest.raises(ValueError, match=cli.ISO_BASE_URL_ENV) as error:
+        cli.iso_download_url()
+    assert "secret" not in str(error.value)
+
+
 def test_media_capabilities_follow_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

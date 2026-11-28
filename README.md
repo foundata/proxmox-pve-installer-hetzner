@@ -357,6 +357,21 @@ To use local amd64 installation media, set `iso` to its path in
 before preparing the installation media or writing to disks. You can rename
 the ISO.
 
+To use a fleet mirror, set `PVE_INSTALL_HETZNER_ISO_BASE_URL` to the HTTPS
+directory containing the official ISOs under their original filenames. Use
+the same environment for preview and installation.
+
+```sh
+export PVE_INSTALL_HETZNER_ISO_BASE_URL='https://mirror.example.org/proxmox/iso/'
+pve-install-hetzner plan --answer-file node.toml
+pve-install-hetzner install --answer-file node.toml
+```
+
+`plan` shows the full download URL. `install` fetches that ISO and verifies
+the built-in SHA-256 for the selected release before erasing disks. A failed
+download or checksum stops installation. A local `installation.iso` takes
+precedence. Use a directory URL without credentials, a query or a fragment.
+
 The earlier standalone installer was tested with Proxmox VE 8.2-1 in Debian 12
 rescue VMs.
 

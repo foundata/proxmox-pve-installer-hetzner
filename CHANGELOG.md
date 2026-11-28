@@ -18,6 +18,8 @@ and the project adheres to
 
 - Choose the public and private bridge names in the wizard or a schema 2
   answer file with `network.uplink-bridge` and `network.guest-bridge`.
+- Set `PVE_INSTALL_HETZNER_ISO_BASE_URL` to download official ISOs from an
+  HTTPS mirror. The installation plan shows the selected URL.
 
 ### Changed
 

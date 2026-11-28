@@ -4,6 +4,7 @@
 """Keep the operator's authorization and hardware recheck ahead of QEMU."""
 
 import argparse
+import hashlib
 import signal
 import subprocess
 import sys
@@ -39,7 +40,7 @@ class Installation:
 @pytest.fixture
 def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installation:
     iso = tmp_path / "source.iso"
-    iso.touch()
+    iso.write_bytes(b"selected ISO")
     log = tmp_path / "console.log"
     log.write_bytes(b"Installation done, powering off...")
     variables = tmp_path / "ovmf-template"
@@ -91,7 +92,9 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installatio
     monkeypatch.setattr("builtins.input", events.prompt)
     monkeypatch.setattr(cli, "target_disks", events.disks)
     monkeypatch.setattr(cli, "network_config", events.network)
-    monkeypatch.setattr(cli, "verify_media", Mock(return_value=cli.DEFAULT_ISO))
+    monkeypatch.setitem(
+        cli.ISO_BY_SHA256, hashlib.sha256(iso.read_bytes()).hexdigest(), cli.DEFAULT_ISO
+    )
     monkeypatch.setattr(cli, "check_memory", Mock())
     monkeypatch.setattr(cli, "check_workspace", Mock())
     monkeypatch.setattr(cli, "OVMF_VARS", variables)
@@ -109,6 +112,66 @@ def test_wrong_erase_phrase_never_launches_guest(installation: Installation) -> 
     with pytest.raises(ValueError, match="disk erasure cancelled"):
         installation.run()
     installation.events.launch.assert_not_called()
+
+
+@pytest.mark.parametrize("unattended", [True, False])
+def test_install_downloads_selected_iso_from_mirror(
+    installation: Installation, unattended: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = "https://mirror.example.org/pve"
+    monkeypatch.setenv(cli.ISO_BASE_URL_ENV, base)
+    installation.args.unattended = unattended
+    installation.args.iso = None
+    destination = installation.log.parent / cli.DEFAULT_ISO
+
+    def run(command: list[str | Path], **kwargs: object) -> None:
+        if command[0] == "curl":
+            assert command[-1] == f"{base}/{cli.DEFAULT_ISO}"
+            assert command[command.index("-o") + 1] == destination
+            assert kwargs["check"] is True
+            destination.write_bytes(b"selected ISO")
+
+    with patch.object(subprocess, "run", side_effect=run):
+        installation.run()
+    installation.events.launch.assert_called_once()
+
+
+@pytest.mark.parametrize("unavailable", [True, False])
+def test_mirror_failure_stops_before_erase(
+    installation: Installation, monkeypatch: pytest.MonkeyPatch, unavailable: bool
+) -> None:
+    base = "https://mirror.example.org/iso"
+    monkeypatch.setenv(cli.ISO_BASE_URL_ENV, base)
+    installation.args.iso = None
+    destination = installation.log.parent / cli.DEFAULT_ISO
+    destination.write_bytes(b"another official ISO")
+    monkeypatch.setitem(
+        cli.ISO_BY_SHA256,
+        hashlib.sha256(destination.read_bytes()).hexdigest(),
+        "proxmox-ve_9.2-1.iso",
+    )
+    with patch.object(subprocess, "run") as fetch:
+        if unavailable:
+            fetch.side_effect = subprocess.CalledProcessError(22, "curl")
+            with pytest.raises(subprocess.CalledProcessError):
+                installation.run()
+        else:
+            with pytest.raises(ValueError, match="unexpected SHA-256"):
+                installation.run()
+        fetch.assert_called_once()
+        assert fetch.call_args.args[0][-1] == f"{base}/{cli.DEFAULT_ISO}"
+    installation.events.prompt.assert_not_called()
+    installation.events.launch.assert_not_called()
+
+
+def test_install_with_local_iso_ignores_mirror(
+    installation: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(cli.ISO_BASE_URL_ENV, "invalid")
+    with patch.object(subprocess, "run") as run:
+        installation.run()
+    assert all(call.args[0][0] != "curl" for call in run.call_args_list)
+    installation.events.launch.assert_called_once()
 
 
 @pytest.mark.parametrize("changed", ["disk", "network"])

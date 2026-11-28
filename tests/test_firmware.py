@@ -410,6 +410,44 @@ class FirmwareCliTest(unittest.TestCase):
         self.assertTrue(output.is_file())
         self.install.assert_not_called()
 
+    def test_plan_displays_mirror_in_guided_and_plain_output_without_downloading(
+        self,
+    ) -> None:
+        self.detect.return_value = ("bios", "unknown")
+        base = "https://mirror.example.org/cache"
+        for guided in (True, False):
+            with (
+                self.subTest(guided=guided),
+                patch.dict(os.environ, {installer.ISO_BASE_URL_ENV: base}),
+                patch.object(sys.stdin, "isatty", return_value=guided),
+                patch("builtins.input", side_effect=["finish"]),
+                patch.object(
+                    subprocess, "run", side_effect=AssertionError("unexpected download")
+                ),
+                redirect_stderr(io.StringIO()) as terminal,
+            ):
+                output = self.cli("plan")
+                self.assertIn(
+                    f"{base}/{installer.DEFAULT_ISO}",
+                    terminal.getvalue() if guided else output,
+                )
+        self.install.assert_not_called()
+
+    def test_plan_prefers_local_media_over_invalid_mirror(self) -> None:
+        self.detect.return_value = ("bios", "unknown")
+        iso = self.answer_path.with_name("local.iso")
+        iso.touch()
+        with (
+            patch.dict(os.environ, {installer.ISO_BASE_URL_ENV: "invalid"}),
+            patch.object(
+                installer, "verify_media", return_value=installer.DEFAULT_ISO
+            ) as verify,
+        ):
+            output = self.cli("plan", 'installation.iso = "local.iso"')
+        verify.assert_called_once_with(iso)
+        self.assertIn("Local installation media", output)
+        self.assertNotIn("ISO download URL", output)
+
     def test_unavailable_preview_tool_stops_before_review_or_save(self) -> None:
         output = self.answer_path.with_name("saved.toml")
         with (

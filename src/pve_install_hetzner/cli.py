@@ -21,6 +21,7 @@ from importlib.metadata import version
 from pathlib import Path
 from time import monotonic
 from types import FrameType
+from urllib.parse import urlsplit
 
 from . import terminal
 from .answer_files import load_answers, save_answers
@@ -41,6 +42,7 @@ from .web_access import native_web_allow_from, web_mode_sources
 
 DEFAULT_ISO = "proxmox-ve_9.3-1.iso"
 DEFAULT_ISO_BYTES = 1_808_074_752
+ISO_BASE_URL_ENV = "PVE_INSTALL_HETZNER_ISO_BASE_URL"
 # Stable amd64 media from enterprise.proxmox.com/iso and archive.proxmox.com/iso.
 ISO_BY_SHA256 = {
     "228f948ae696f2448460443f4b619157cab78ee69802acc0d06761ebd4f51c3e": "proxmox-ve_9.0-1.iso",
@@ -289,6 +291,29 @@ def verify_selection(
         )
 
 
+def iso_download_url() -> str:
+    """Append the selected ISO filename to the operator's HTTPS mirror directory."""
+    base = os.environ.get(ISO_BASE_URL_ENV, "https://enterprise.proxmox.com/iso")
+    try:
+        url = urlsplit(base)
+        valid = (
+            url.scheme == "https"
+            and bool(url.hostname)
+            and url.port != 0
+            and url.username is None
+            and base.isprintable()
+            and not any(char in base for char in " ?#\\")
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(
+            f"{ISO_BASE_URL_ENV} must be an HTTPS directory URL "
+            "with a hostname and no credentials, query or fragment"
+        )
+    return f"{base.rstrip('/')}/{DEFAULT_ISO}"
+
+
 def verify_media(iso: Path, *, downloaded: bool = False) -> str:
     """Identify the actual ISO and check the capabilities needed by the answer file."""
     with iso.open("rb") as source:
@@ -401,18 +426,22 @@ def install(
         work = Path(temp)
         iso: Path = args.iso or work / DEFAULT_ISO
         if args.iso is None:
-            terminal.phase(f"Downloading installation ISO {DEFAULT_ISO}")
+            url = iso_download_url()
+            terminal.phase(f"Downloading installation ISO from {url}")
             subprocess.run(
                 [
                     "curl",
                     "-fL",
+                    "--globoff",
                     "--proto",
+                    "=https",
+                    "--proto-redir",
                     "=https",
                     "--retry",
                     "3",
                     "-o",
                     iso,
-                    f"https://enterprise.proxmox.com/iso/{DEFAULT_ISO}",
+                    url,
                 ],
                 stdout=sys.stderr,
                 check=True,
@@ -669,6 +698,8 @@ def review_plan(
             emit(
                 f"Local installation media: {verify_media(args.iso)} (SHA-256 verified)"
             )
+        else:
+            emit(f"ISO download URL       {iso_download_url()}")
         check_workspace(
             shutil.disk_usage("/root").free,
             args.iso.stat().st_size if args.iso else DEFAULT_ISO_BYTES,
