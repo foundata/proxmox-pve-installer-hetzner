@@ -38,6 +38,7 @@ def check_artifacts(directory: Path) -> None:
             "disks.py",
             "first_boot.py",
             "guidance.py",
+            "gateway.py",
             "health.py",
             "storage.py",
             "terminal.py",

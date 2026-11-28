@@ -8,9 +8,24 @@ import json
 import re
 import subprocess
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NotRequired, TypedDict
+
+from .gateway import (
+    CONFIG_DIR,
+    IPV6_OFF_HOOK,
+    NFT_CONFIG,
+    NFT_GUARD,
+    TRANSIT_HOOK,
+    GatewaySettings,
+    NetworkOptionError,
+    forwarding_guard,
+    ipv6_off_files,
+    nft_config,
+    radvd_config,
+    transit_routes,
+)
 
 SYS_CLASS_NET = Path("/sys/class/net")
 DEFAULT_UPLINK_BRIDGE = "wanbr01"
@@ -67,6 +82,9 @@ class NetworkPlan:
     interfaces: str
     sysctl: str
     routing: tuple[str, ...]
+    files: dict[str, str] = field(default_factory=dict)
+    ipv6_mode: str | None = None
+    management_ipv6: str | None = None
 
     @property
     def mac(self) -> str:
@@ -169,14 +187,6 @@ def parse_nic_pin(spec: str) -> tuple[str, str]:
     return normalize_mac(address), name
 
 
-class NetworkOptionError(ValueError):
-    """A network conflict the operator can resolve by editing the named options."""
-
-    def __init__(self, message: str, *options: str) -> None:
-        super().__init__(message)
-        self.options = options
-
-
 def physical_interfaces(links: list[Link]) -> dict[str, str]:
     """Identify the rescue system's physical Ethernet ports by permanent MAC."""
     physical: dict[str, str] = {}
@@ -216,6 +226,7 @@ def plan_ports(
     pin_nic: Sequence[str],
     uplink_bridge: str,
     guest_bridge: str,
+    extra_names: Sequence[tuple[str, str]] = (),
 ) -> tuple[NetworkPort, tuple[NetworkPort, ...]]:
     """Match requested names to permanent physical MACs, including unused ports."""
     validate_interface_name(uplink_name)
@@ -256,6 +267,7 @@ def plan_ports(
     for option, bridge in (
         ("uplink_bridge", uplink_bridge),
         ("guest_bridge", guest_bridge),
+        *extra_names,
     ):
         validate_bridge_name(bridge)
         if bridge in owners:
@@ -313,13 +325,14 @@ def guest_ipv4_network(private_subnet: str) -> ipaddress.IPv4Network:
 
 
 def network_config(
-    private_subnet: str,
+    private_subnet: str | None,
     guest_ipv6: str | None,
     uplink_name: str = "nic0",
     pin_nic: Sequence[str] = (),
     *,
     uplink_bridge: str = DEFAULT_UPLINK_BRIDGE,
     guest_bridge: str = DEFAULT_GUEST_BRIDGE,
+    topology: GatewaySettings | None = None,
 ) -> NetworkPlan:
     """Render host and guest networking from the selected physical rescue NICs."""
     route = default_route("-4")
@@ -327,8 +340,20 @@ def network_config(
         raise ValueError("expected one -4 default route with a gateway")
     nic = route["dev"]
     links: list[Link] = json.loads(ip_output("address", "show"))
+    extra_names: list[tuple[str, str]] = []
+    if topology:
+        topology.validate(guest_bridge)
+        if topology.firewall:
+            extra_names = [("wan_vnet", topology.wan_vnet), ("zone", topology.zone)]
+            if uplink_bridge in (topology.wan_vnet, topology.zone):
+                raise NetworkOptionError(
+                    "SDN names collide with the uplink bridge",
+                    "uplink_bridge",
+                    "wan_vnet",
+                    "zone",
+                )
     uplink, other_ports = plan_ports(
-        links, nic, uplink_name, pin_nic, uplink_bridge, guest_bridge
+        links, nic, uplink_name, pin_nic, uplink_bridge, guest_bridge, extra_names
     )
     link = next(link for link in links if link["ifname"] == nic)
     # Keep the bridge's active MAC when rescue overrides the hardware address.
@@ -347,9 +372,22 @@ def network_config(
         raise ValueError(f"expected one global IPv4 address on the rescue uplink {nic}")
     public = public_addresses[0]
     gateway = ipaddress.IPv4Address(route["gateway"])
-    subnet = guest_ipv4_network(private_subnet)
+    subnet_option = "guest_subnet"
+    if topology and topology.firewall:
+        private_subnet = topology.transit_subnet
+        subnet_option = "transit_subnet"
+    if not private_subnet:
+        raise NetworkOptionError("a guest subnet is required", subnet_option)
+    try:
+        subnet = guest_ipv4_network(private_subnet)
+    except ValueError as exc:
+        raise NetworkOptionError(str(exc), subnet_option) from exc
+    if topology and topology.firewall and subnet.prefixlen != 30:
+        raise NetworkOptionError(
+            "the firewall transit subnet must be a /30", subnet_option
+        )
     if subnet.overlaps(public.network) or gateway in subnet:
-        raise NetworkOptionError("guest subnet overlaps the uplink", "guest_subnet")
+        raise NetworkOptionError("guest subnet overlaps the uplink", subnet_option)
 
     # A /32 and a link route force same-subnet traffic through Hetzner's router.
     interfaces = f"""auto lo
@@ -368,7 +406,14 @@ iface {uplink_bridge} inet static
     post-up ip route replace default via {gateway} dev {uplink_bridge}
 """
     routing = [f"{uplink_bridge}  Management IPv4 {public.ip}/32 via {gateway}"]
-    v6route = default_route("-6")
+    try:
+        v6route = None if topology and topology.ipv6 == "off" else default_route("-6")
+    except ValueError as exc:
+        if not topology:
+            raise
+        if topology.ipv6 is not None:
+            raise NetworkOptionError(str(exc), "ipv6") from exc
+        v6route = None
     ipv6 = [
         ipaddress.IPv6Interface(f"{a['local']}/{a['prefixlen']}")
         for a in addresses
@@ -376,6 +421,24 @@ iface {uplink_bridge} inet static
     ]
     if v6route and (source := v6route.get("prefsrc")):
         ipv6 = [address for address in ipv6 if str(address.ip) == source]
+    if topology:
+        host6 = (
+            ipv6[0] if len(ipv6) == 1 and v6route and v6route["dev"] == nic else None
+        )
+        return gateway_plan(
+            topology,
+            uplink,
+            other_ports,
+            uplink_bridge,
+            guest_bridge,
+            public.ip,
+            subnet,
+            interfaces,
+            routing,
+            host6,
+            ipaddress.IPv6Address(v6route["gateway"]) if host6 and v6route else None,
+        )
+
     if v6route or ipv6:
         if len(ipv6) != 1 or not v6route or v6route["dev"] != nic:
             raise ValueError(
@@ -432,6 +495,132 @@ iface {guest_bridge} inet static
         interfaces + "\nsource /etc/network/interfaces.d/*\n",
         sysctl,
         tuple(routing),
+    )
+
+
+def gateway_plan(
+    settings: GatewaySettings,
+    uplink: NetworkPort,
+    other_ports: tuple[NetworkPort, ...],
+    wan: str,
+    lan: str,
+    public: ipaddress.IPv4Address,
+    subnet: ipaddress.IPv4Network,
+    interfaces: str,
+    routing: list[str],
+    host6: ipaddress.IPv6Interface | None,
+    gateway6: ipaddress.IPv6Address | None,
+) -> NetworkPlan:
+    """Finish a schema 3 plan without mixing SDN-owned and static bridge stanzas."""
+    mode = settings.ipv6 or ("host-only" if host6 else "off")
+    routing.insert(
+        0,
+        f"Gateway                {'Firewall gateway, optional subnetting' if settings.firewall else 'PVE gateway, flat network'}",
+    )
+    routing.append(f"IPv6                   {mode}")
+    routed: list[ipaddress.IPv6Network] = []
+    files: dict[str, str] = {}
+    sysctl = "net.ipv4.ip_forward=1\n"
+    if mode == "off":
+        devices = [wan, lan]
+        if uplink.installed_name:
+            devices.append(uplink.installed_name)
+        if settings.firewall:
+            devices.append(settings.wan_vnet)
+        files.update(ipv6_off_files(devices))
+        interfaces += (
+            f"    post-up /bin/sh {IPV6_OFF_HOOK} {wan} {uplink.installed_name}\n"
+        )
+    else:
+        if not host6 or gateway6 is None:
+            raise NetworkOptionError(
+                "IPv6 needs a global address and a default route on the rescue uplink",
+                "ipv6",
+            )
+        host_prefix = host6
+        if mode == "host-and-guests":
+            if not gateway6.is_link_local:
+                raise NetworkOptionError(
+                    "guest IPv6 requires a link-local upstream gateway", "ipv6"
+                )
+            if not settings.firewall and host6.network.prefixlen != 64:
+                raise NetworkOptionError(
+                    "guest SLAAC requires a routed /64 on the uplink", "ipv6"
+                )
+            host_prefix = ipaddress.IPv6Interface(f"{host6.ip}/128")
+            routed = (
+                settings.routed_prefixes(host6.ip)
+                if settings.firewall
+                else [host6.network]
+            )
+            sysctl += "net.ipv6.conf.all.forwarding=1\n"
+        interfaces += f"\niface {wan} inet6 static\n    address {host_prefix}\n    gateway {gateway6}\n"
+        routing.append(f"{wan}  Management IPv6 {host_prefix} via {gateway6}")
+
+    if settings.firewall:
+        transit = settings.wan_vnet
+        routing.extend(
+            [
+                f"PVE transit address    {subnet[1]}/{subnet.prefixlen} on {transit}",
+                f"Firewall WAN lease     {subnet[2]} (DHCP)",
+                f"Attach workload VMs to {lan}",
+                f"Host TCP ports         {', '.join(map(str, settings.host_tcp_ports)) or 'none'}",
+                f"Host IPv4 ping         {'enabled' if settings.host_ping else 'forwarded to firewall'}",
+            ]
+        )
+        if routed:
+            files[TRANSIT_HOOK] = transit_routes(transit, routed)
+            routing.extend(
+                [
+                    f"Firewall WAN IPv6      fe80::2/64, gateway fe80::1 on {transit}",
+                    f"Routed to firewall     {', '.join(map(str, routed))}",
+                ]
+            )
+    else:
+        transit = lan
+        interfaces += f"""
+auto {lan}
+iface {lan} inet static
+    address {subnet[1]}/{subnet.prefixlen}
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0
+"""
+        routing.append(
+            f"{lan}  Guest IPv4 {subnet}, gateway {subnet[1]}, NAT via {wan}"
+        )
+        files[f"{CONFIG_DIR}/publish-ipv4.nft"] = (
+            "# IPv4 DNAT rules for published guest services.\n"
+        )
+        if routed and host6:
+            prefix = routed[0]
+            guest_gateway = prefix[1] if prefix[1] != host6.ip else prefix[2]
+            # Guests consider the host's /128 on-link. Proxy NDP for it on the LAN.
+            interfaces += f"""
+iface {lan} inet6 static
+    address {guest_gateway}/64
+    post-up sysctl -qw net.ipv6.conf.{lan}.proxy_ndp=1
+    post-up ip -6 neigh replace proxy {host6.ip} dev {lan}
+"""
+            files["/etc/radvd.conf"] = radvd_config(lan, prefix, resolvers())
+            files[f"{CONFIG_DIR}/publish-ipv6.nft"] = (
+                "# IPv6 forwarding permissions for published guest services.\n"
+            )
+            routing.append(f"{lan}  SLAAC {prefix}, IPv6 gateway {guest_gateway}")
+    files[NFT_GUARD] = forwarding_guard(settings, public, wan)
+    files[NFT_CONFIG] = nft_config(settings, public, subnet, wan, transit, routed)
+    return NetworkPlan(
+        uplink,
+        other_ports,
+        wan,
+        lan,
+        str(public),
+        interfaces + "\nsource /etc/network/interfaces.d/*\n",
+        sysctl,
+        tuple(routing),
+        files,
+        mode,
+        str(host6.ip) if host6 and mode != "off" else None,
     )
 
 
