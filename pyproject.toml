@@ -3,7 +3,7 @@
 
 [project]
 name = "pve-install-hetzner"
-version = "2.1.0"
+version = "2.1.1"
 description = "Install Proxmox VE on a Hetzner dedicated server from the Linux rescue system"
 readme = "README.md"
 authors = [{ name = "foundata GmbH" }]
