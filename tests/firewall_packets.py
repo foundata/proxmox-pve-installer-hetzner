@@ -18,7 +18,7 @@ PUBLIC = "198.51.100.2"
 CLIENT = "198.51.100.1"
 CLIENT6 = "2001:db8:ffff::1"
 HOST6 = "2001:db8:200::2"
-GUEST = "192.168.201.10"
+GUEST = "192.168.200.10"
 GUEST6 = "2001:db8:200:1::10"
 PREFIX = "2001:db8:200:1::/64"
 
@@ -59,13 +59,13 @@ def _layout(lab: PacketLab) -> None:
     _address(lab, "outside", "wan", CLIENT + "/24")
     lab.run("", "ip", "route", "add", CLIENT + "/32", "dev", "hetzwan0")
     lab.run("", "ip", "route", "add", "default", "via", CLIENT)
-    _address(lab, "", "fw0wan", "192.168.200.1/30")
-    _address(lab, "appliance", "wan", "192.168.200.2/30")
-    _address(lab, "appliance", "net1", "192.168.201.1/24")
-    _address(lab, "appliance", "net2", "192.168.202.1/24")
+    _address(lab, "", "fw0wan", "192.168.199.1/30")
+    _address(lab, "appliance", "wan", "192.168.199.2/30")
+    _address(lab, "appliance", "net1", "192.168.200.1/24")
+    _address(lab, "appliance", "net2", "192.168.201.1/24")
     _address(lab, "workload", "net0", GUEST + "/24")
-    lab.run("appliance", "ip", "route", "add", "default", "via", "192.168.200.1")
-    lab.run("workload", "ip", "route", "add", "default", "via", "192.168.201.1")
+    lab.run("appliance", "ip", "route", "add", "default", "via", "192.168.199.1")
+    lab.run("workload", "ip", "route", "add", "default", "via", "192.168.200.1")
     lab.run(
         "appliance",
         "nft",
@@ -73,16 +73,16 @@ def _layout(lab: PacketLab) -> None:
         table ip appliance {
             chain publish {
                 type nat hook prerouting priority dstnat; policy accept;
-                iifname "wan" ip daddr 192.168.200.2 tcp dport 443 dnat to 192.168.201.10
+                iifname "wan" ip daddr 192.168.199.2 tcp dport 443 dnat to 192.168.200.10
             }
             chain egress {
                 type nat hook postrouting priority srcnat; policy accept;
-                oifname "wan" ip saddr 192.168.201.0/24 masquerade
+                oifname "wan" ip saddr 192.168.200.0/24 masquerade
             }
             chain observe {
                 type filter hook input priority filter; policy accept;
-                iifname "wan" ip daddr 192.168.200.2 udp dport 22 counter
-                iifname "wan" ip daddr 192.168.200.2 udp dport 8006 counter
+                iifname "wan" ip daddr 192.168.199.2 udp dport 22 counter
+                iifname "wan" ip daddr 192.168.199.2 udp dport 8006 counter
             }
         }
         """,
@@ -148,7 +148,7 @@ def check_firewall(lab: PacketLab, mode: str) -> None:
     lab.policy(
         GatewaySettings(gateway="firewall-vm", ipv6=mode, routed_ipv6=tuple(prefixes)),
         PUBLIC,
-        "192.168.200.0/30",
+        "192.168.199.0/30",
         "hetzwan0",
         "fw0wan",
         prefixes,

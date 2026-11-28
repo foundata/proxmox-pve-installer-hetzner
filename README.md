@@ -142,14 +142,18 @@ Please check that the server meets the requirements:
 flowchart TD
     H["Hetzner Upstream"] --- U["nic0 · hetzwan0"]
     U --- P["PVE Host OS · SSH and web UI"]
-    P --- B["vmbr0 · 192.168.200.1/24"]
+    P --- B["vmbr0 · 192.168.200.1/24 (default)"]
     B --- V["Workload VMs · 192.168.200.X/24"]@{ "shape": "procs" }
+
+    NOTE["You can change the guest subnet in the installer."]
+    style NOTE fill:transparent,stroke:#888,stroke-dasharray:5 5
 ```
 
-PVE masquerades outbound guest IPv4 traffic. With guest IPv6 enabled, PVE
-advertises the routed /64 on the guest bridge for automatic addressing. By
-default the host filters incoming connections to guests in both address
-families.
+The guest subnet defaults to `192.168.200.0/24`. To change it, use the wizard or
+set `network.guest-subnet` in the answer file. PVE masquerades outbound guest
+IPv4 traffic. With guest IPv6 enabled, PVE advertises the routed /64 on the
+guest bridge for automatic addressing. By default, the host filters incoming
+connections to guests in both address families.
 
 #### Firewall gateway, optional subnetting<a id="firewall-gateway"></a>
 
@@ -157,21 +161,32 @@ families.
 flowchart TD
     H["Hetzner Upstream"] --- U["nic0 · hetzwan0"]
     U --- P["PVE Host OS · SSH and web UI"]
-    P --- T["fw0wan · 192.168.200.1/30"]
-    T --- F{"Firewall VM · WAN 192.168.200.2/30"}
+    P --- T["fw0wan · 192.168.199.1/30"]
+    T --- F{"Firewall VM · WAN 192.168.199.2/30"}
+
     F --- L0[lan0] --- V0["Workload VMs · 192.168.200.X/24"]@{ "shape": "procs" }
     F -. optional .- L1[lan1] --- V1["Workload VMs · 192.168.201.X/24"]@{ "shape": "procs" }
     F -. optional .- LN[lanN] --- VN["Workload VMs · 192.168.20N.X/24"]@{ "shape": "procs" }
+
+    NOTE["Choose the transit subnet in the installer<br/>and the workload subnets on the firewall VM."]
+    style NOTE fill:transparent,stroke:#888,stroke-dasharray:5 5
 ```
 
 The installer creates an isolated transit network for a firewall VM, such as
 OPNsense or another virtual appliance. Create the VM, attach its WAN to `fw0wan`
-and select DHCP. Proxmox SDN assigns the single WAN lease, `192.168.200.2`, with
-PVE at `192.168.200.1` as its gateway. Allow private IPv4 addresses on the
-appliance WAN. Attach its LAN to `lan0` and configure a separate subnet there.
-PVE masquerades the transit address, so enable outbound IPv4 NAT on the
-appliance for private workloads. Proxmox classifies SDN IPAM and DHCP as
-technology previews.
+and select DHCP.
+
+The transit subnet defaults to `192.168.199.0/30`. PVE uses `192.168.199.1`, and
+Proxmox SDN leases `192.168.199.2` to the firewall WAN. To use another private
+/30, select it in the wizard or set `network.firewall.transit-subnet` in the
+answer file. Allow private IPv4 addresses on the firewall WAN.
+
+Attach the firewall VM's LAN interface to `lan0` and choose the workload subnets
+on the appliance. The diagram uses `192.168.200.0/24` for `lan0` and
+`192.168.201.0/24` for `lan1`. Give each LAN a subnet that does not overlap the
+transit subnet or another LAN. PVE masquerades the transit address, so enable
+outbound IPv4 NAT on the appliance for private workloads. Proxmox classifies SDN
+IPAM and DHCP as technology previews.
 
 PVE retains TCP 22 and 8006, IPv4 echo requests and required control traffic by
 default. Web access still follows `access.web`. With guest IPv6 enabled,
@@ -221,7 +236,7 @@ ipv6 = "host-only"
 [network.firewall]
 zone = "zone0"
 wan-vnet = "fw0wan"
-transit-subnet = "192.168.200.0/30"
+transit-subnet = "192.168.199.0/30"
 host-tcp-ports = [22, 8006]
 host-ping = true
 ```
@@ -593,11 +608,11 @@ Allow HTTPS to the guest that owns it, or assign it to the reverse proxy.
 
 ### How do I add a workload subnet?<a id="workload-subnets"></a>
 
-Use the firewall gateway. For example, configure `192.168.201.1/24` on the
-appliance's `lan0` interface. To add `192.168.202.0/24`:
+Use the firewall gateway. For example, configure `192.168.200.1/24` on the
+appliance's `lan0` interface. To add `192.168.201.0/24`:
 
 1. In **Datacenter → SDN**, create VNet `lan1` in `zone0` and apply the change.
-2. Add a NIC on `lan1` to the firewall VM. Assign it `192.168.202.1/24` in the
+2. Add a NIC on `lan1` to the firewall VM. Assign it `192.168.201.1/24` in the
    appliance and configure DHCP and inter-LAN rules there.
 3. Attach workloads for the new subnet to `lan1`. PVE needs no address on either
    workload LAN.

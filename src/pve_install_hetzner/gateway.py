@@ -45,7 +45,7 @@ class GatewaySettings:
     ipv6: str | None = None
     zone: str = "zone0"
     wan_vnet: str = "fw0wan"
-    transit_subnet: str = "192.168.200.0/30"
+    transit_subnet: str = "192.168.199.0/30"
     host_tcp_ports: tuple[int, ...] = (22, 8006)
     host_ping: bool = True
     routed_ipv6: tuple[str, ...] = ()

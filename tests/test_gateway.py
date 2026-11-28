@@ -90,11 +90,11 @@ def test_firewall_transit_routing() -> None:
     assert "route replace 2001:db8:1::100/128" in plan.files[TRANSIT_HOOK]
     assert "route replace 2001:db8:2::/64" in plan.files[TRANSIT_HOOK]
     assert "/etc/radvd.conf" not in plan.files
-    assert any("192.168.200.2 (DHCP)" in row for row in plan.routing)
+    assert any("192.168.199.2 (DHCP)" in row for row in plan.routing)
     rules = plan.files[NFT_CONFIG]
     assert "ip daddr 192.0.2.2 tcp dport { 22, 8006 } return" in rules
-    assert "ip daddr 192.0.2.2 dnat ip to 192.168.200.2" in rules
-    assert "ip saddr 192.168.200.2 masquerade" in rules
+    assert "ip daddr 192.0.2.2 dnat ip to 192.168.199.2" in rules
+    assert "ip saddr 192.168.199.2 masquerade" in rules
     assert "udp dport" not in rules
     assert "flush ruleset" not in rules
 

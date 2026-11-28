@@ -411,7 +411,7 @@ def test_native_gateway_selection(
 
 @pytest.mark.parametrize(
     ("gateway", "lan", "subnet"),
-    [("pve", "vmbr0", "192.168.200.0/24"), ("firewall-vm", "lan0", "192.168.200.0/30")],
+    [("pve", "vmbr0", "192.168.200.0/24"), ("firewall-vm", "lan0", "192.168.199.0/30")],
 )
 def test_reviewed_gateway_reloads_identically(
     tmp_path: Path,
