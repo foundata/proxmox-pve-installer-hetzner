@@ -6,6 +6,7 @@
 import argparse
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -26,6 +27,8 @@ from urllib.parse import urlsplit
 from . import terminal
 from .answer_files import load_answers, save_answers
 from .disks import GIB, TargetDisk, disk_inventory, target_disks
+from .gateway import GatewaySettings, NetworkOptionError
+from .gateway_setup import gateway_services, sdn_files
 from .guidance import (
     WEB_ACCESS,
     complete_options,
@@ -269,14 +272,99 @@ def check_memory() -> None:
 
 def selected_network(args: argparse.Namespace) -> NetworkPlan:
     """Build the network for both the operator's preview and the final recheck."""
-    return network_config(
-        args.guest_subnet,
+    settings = None
+    subnet = args.guest_subnet
+    if getattr(args, "schema_version", 1) == 3:
+        if args.gateway == "firewall-vm":
+            subnet = args.transit_subnet
+            settings = GatewaySettings(
+                gateway=args.gateway,
+                ipv6=args.ipv6,
+                zone=args.zone,
+                wan_vnet=args.wan_vnet,
+                transit_subnet=subnet,
+                host_tcp_ports=tuple(args.host_tcp_ports),
+                host_ping=args.host_ping,
+                routed_ipv6=tuple(args.routed_ipv6 or ()),
+            )
+        else:
+            settings = GatewaySettings(ipv6=args.ipv6)
+    network = network_config(
+        subnet,
         args.guest_ipv6,
         args.uplink_name,
         args.pin_nic,
         uplink_bridge=args.uplink_bridge,
         guest_bridge=args.guest_bridge,
+        topology=settings,
     )
+    if settings and settings.firewall:
+        management_endpoints(args, network)
+    return network
+
+
+def management_endpoints(
+    args: argparse.Namespace, network: NetworkPlan
+) -> tuple[str | None, str | None]:
+    """Find host addresses that reach the web UI and SSH after destination NAT."""
+    direct = args.web_access != "ssh-tunnel"
+    if getattr(args, "gateway", None) != "firewall-vm":
+        return network.address if direct else None, network.address
+    public6 = network.management_ipv6
+    ports = args.host_tcp_ports
+    ssh = network.address if 22 in ports else public6
+    web = None
+    if direct:
+        families = {4, 6}
+        if args.web_access == "allowlist":
+            families = set()
+            for value in args.web_allow_from:
+                source = ipaddress.ip_network(value)
+                mapped = (
+                    isinstance(source, ipaddress.IPv6Network)
+                    and source.network_address.ipv4_mapped
+                )
+                families.add(4 if mapped else source.version)
+        if 8006 in ports and 4 in families:
+            web = network.address
+        elif 6 in families:
+            web = public6
+    if web is None and ssh is None:
+        raise NetworkOptionError(
+            "no remote management path: reserve TCP 22 for SSH or TCP 8006 for direct HTTPS",
+            "host_tcp_ports",
+            "web_access",
+            "ipv6",
+        )
+    return web, ssh
+
+
+def planned_files(args: argparse.Namespace, network: NetworkPlan) -> dict[str, str]:
+    """Bundle the reviewed topology with the host's access and boot settings."""
+    files = target_files(args, network.address, network.interfaces, network.sysctl)
+    if network.ipv6_mode is None:
+        return files
+    resolver_addresses = [
+        ipaddress.ip_address(line.split()[1])
+        for line in files["/etc/resolv.conf"].splitlines()
+    ]
+    ipv4_dns = [address for address in resolver_addresses if address.version == 4]
+    if network.ipv6_mode == "off":
+        if not ipv4_dns:
+            raise ValueError("IPv6 is off but rescue supplies only IPv6 DNS servers")
+        files["/etc/resolv.conf"] = "".join(
+            f"nameserver {address}\n" for address in ipv4_dns
+        )
+    files.update(network.files)
+    files.update(gateway_services())
+    if args.gateway == "firewall-vm":
+        dns = str(ipv4_dns[0]) if ipv4_dns else None
+        files.update(
+            sdn_files(
+                args.zone, args.wan_vnet, network.guest_bridge, args.transit_subnet, dns
+            )
+        )
+    return files
 
 
 def verify_selection(
@@ -681,16 +769,15 @@ def review_plan(
     if args.web_access == "allowlist":
         emit(f"Allowed web clients    {', '.join(args.web_allow_from)}")
         emit("Loopback and SSH-tunnel access are also available.")
-    if guided:
-        for route in network.routing:
-            emit(route)
-    else:
+    for route in network.routing:
+        emit(route)
+    if not guided:
         emit(network.interfaces)
     try:
         if secure_boot == "enabled":
             raise ValueError("disable Secure Boot in firmware and restart rescue")
         validate_layout(args.layout, disks, target)
-        files = target_files(args, network.address, network.interfaces, network.sysctl)
+        files = planned_files(args, network)
         check_memory()
         if args.iso is not None:
             if not args.iso.is_file() or not os.access(args.iso, os.R_OK):
@@ -784,6 +871,8 @@ def main() -> None:
         )
         if args.save_answer_file:
             destination = args.save_answer_file.absolute()
+            if network.ipv6_mode is not None:
+                args.ipv6 = network.ipv6_mode
             save_answers(args, destination)
             print(f"Saved the reviewed answers to {destination}")
         return
@@ -798,21 +887,21 @@ def main() -> None:
         verify_installation(args.layout, [path for path, _ in disks], target)
     reboot = terminal.style("Reboot the server.", "1", stream=sys.stdout)
     print(f"\nInstaller finished. {reboot}")
-    if args.web_access != "ssh-tunnel":
+    web, ssh = management_endpoints(args, network)
+    if web:
+        authority = f"[{web}]" if ":" in web else web
         source = (
             f" from an allowed source ({', '.join(args.web_allow_from)})"
             if args.web_access == "allowlist"
             else ""
         )
-        print(
-            f"Open https://{network.address}:8006/ in your workstation's browser{source}."
-        )
-    if args.web_access != "public":
+        print(f"Open https://{authority}:8006/ in your workstation's browser{source}.")
+    if ssh and (args.web_access != "public" or not web):
         if args.web_access == "ssh-tunnel":
             print("The web interface is restricted to loopback.")
         print(
             "\nTo connect through SSH, run on your workstation:\n"
-            f"ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@{network.address}\n"
+            f"ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@{ssh}\n"
             "Use the private key matching the public key you supplied during installation.\n"
             "Leave the tunnel open and browse to https://localhost:8006/."
         )

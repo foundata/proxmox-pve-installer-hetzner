@@ -13,11 +13,11 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from . import terminal
-from .answer_files import field_name
+from .answer_files import FIELDS, FIREWALL_FIELDS, field_name
+from .gateway import GatewaySettings, NetworkOptionError, validate_sdn_id
 from .hetzner_network import (
     DEFAULT_GUEST_BRIDGE,
     DEFAULT_UPLINK_BRIDGE,
-    NetworkOptionError,
     guest_ipv4_network,
     parse_nic_pin,
     validate_bridge_name,
@@ -34,16 +34,33 @@ WEB_ACCESS = {
     "ssh-tunnel": "SSH tunnel only (loopback)",
 }
 
+GATEWAYS = {
+    "pve": "PVE gateway, flat network",
+    "firewall-vm": "Firewall gateway, optional subnetting",
+}
+IPV6_MODES = {
+    "automatic": "Automatic (host only when available)",
+    "off": "Off",
+    "host-only": "Host only",
+    "host-and-guests": "Host and guests",
+}
+NETWORK_FIELDS = tuple(
+    attr for key, attr in FIELDS.items() if key.startswith("network.")
+)
+
 _OPTION_GROUPS = {
     "Node": ("fqdn", "email", "ssh_key", "credential"),
     "Storage and boot": ("disk", "layout", "target_firmware", "iso"),
     "Network": (
+        "gateway",
         "uplink_name",
         "uplink_bridge",
         "guest_bridge",
         "pin_nic",
         "guest_subnet",
         "guest_ipv6",
+        "ipv6",
+        *FIREWALL_FIELDS,
         "web_access",
         "web_allow_from",
     ),
@@ -61,7 +78,7 @@ def _validate_identity(field: str, value: str) -> None:
         raise ValueError("enter a notification email address")
 
 
-def _option(name: str, value: str) -> str | Path | list[str] | None:
+def _option(name: str, value: str) -> object:
     """Parse and validate an optional setting entered in the guide."""
     if name in _CHOICES and value not in _CHOICES[name]:
         raise ValueError("choose one of " + ", ".join(_CHOICES[name]))
@@ -91,6 +108,39 @@ def _option(name: str, value: str) -> str | Path | list[str] | None:
         ipaddress.IPv6Network(value)
     elif name == "guest_subnet":
         guest_ipv4_network(value)
+    elif name == "transit_subnet":
+        if guest_ipv4_network(value).prefixlen != 30:
+            raise ValueError(
+                "use a private IPv4 /30 for the PVE and firewall transit addresses"
+            )
+    elif name in ("zone", "wan_vnet"):
+        validate_sdn_id(value)
+    elif name == "routed_ipv6":
+        prefixes = [str(ipaddress.IPv6Network(entry)) for entry in value.split()]
+        if not prefixes:
+            raise ValueError(
+                "enter a public IPv6 service address or prefix for the firewall"
+            )
+        return prefixes
+    elif name == "host_ping":
+        return value == "yes"
+    elif name == "host_tcp_ports":
+        ports = []
+        for entry in value.split():
+            if (
+                not entry.isascii()
+                or not entry.isdecimal()
+                or not 1 <= int(entry) <= 65535
+            ):
+                raise ValueError(
+                    "enter space-separated TCP port numbers from 1 to 65535"
+                )
+            ports.append(int(entry))
+        if len(set(ports)) != len(ports):
+            raise ValueError("each host TCP port must appear once")
+        return ports
+    elif name == "ipv6" and value == "automatic":
+        return None
     return value
 
 
@@ -103,6 +153,14 @@ _LABELS = {
     "layout": "Storage layout",
     "target_firmware": "Disk boot mode",
     "iso": "Installation ISO",
+    "gateway": "Workload gateway",
+    "ipv6": "IPv6 configuration",
+    "zone": "SDN Simple Zone",
+    "wan_vnet": "Firewall WAN VNet",
+    "transit_subnet": "Firewall transit IPv4 subnet",
+    "host_tcp_ports": "TCP ports retained by PVE",
+    "host_ping": "Keep IPv4 ping on PVE",
+    "routed_ipv6": "IPv6 routed to firewall",
     "uplink_name": "Physical uplink name",
     "uplink_bridge": "Public uplink bridge",
     "guest_bridge": "Private guest bridge",
@@ -119,6 +177,9 @@ _CHOICES = {
     "layout": tuple(LAYOUTS),
     "target_firmware": ("auto", "bios", "uefi"),
     "repository": ("enterprise", "no-subscription"),
+    "gateway": tuple(GATEWAYS),
+    "ipv6": tuple(IPV6_MODES),
+    "host_ping": ("yes", "no"),
 }
 
 
@@ -170,6 +231,12 @@ def _setting_label(args: argparse.Namespace, name: str) -> str:
         )
     if name == "web_access":
         value = WEB_ACCESS[args.web_access]
+    elif name == "gateway":
+        value = GATEWAYS[args.gateway]
+    elif name == "ipv6":
+        value = IPV6_MODES.get(args.ipv6 or "automatic", args.ipv6)
+    elif name == "host_ping":
+        value = "yes" if args.host_ping else "no"
     elif name == "ssh_key":
         value = args.ssh_key or (
             "Inline public key" if args.ssh_public_key else "not selected"
@@ -184,7 +251,7 @@ def _setting_label(args: argparse.Namespace, name: str) -> str:
     else:
         value = getattr(args, name)
         if isinstance(value, list):
-            value = " ".join(value)
+            value = " ".join(map(str, value))
     return f"{label:24} {value or ('download' if name == 'iso' else 'none')}"
 
 
@@ -234,6 +301,96 @@ def _prompt_web_sources(args: argparse.Namespace) -> None:
             terminal.problem(str(exc))
 
 
+def _visible(args: argparse.Namespace, name: str) -> bool:
+    if name in FIREWALL_FIELDS:
+        return args.gateway == "firewall-vm" and (
+            name != "routed_ipv6" or args.ipv6 == "host-and-guests"
+        )
+    if name in ("gateway", "ipv6"):
+        return bool(args.schema_version == 3)
+    if name == "guest_ipv6":
+        return bool(args.schema_version < 3)
+    if name == "guest_subnet":
+        return bool(args.gateway != "firewall-vm")
+    return True
+
+
+def _gateway_defaults(args: argparse.Namespace) -> dict[str, object]:
+    if args.gateway == "firewall-vm":
+        defaults = GatewaySettings(gateway="firewall-vm")
+        return {
+            "guest_bridge": "lan0",
+            "zone": defaults.zone,
+            "wan_vnet": defaults.wan_vnet,
+            "transit_subnet": defaults.transit_subnet,
+            "host_tcp_ports": list(defaults.host_tcp_ports),
+            "host_ping": defaults.host_ping,
+        }
+    return {
+        "guest_bridge": DEFAULT_GUEST_BRIDGE,
+        "guest_subnet": "192.168.200.0/24"
+        if args.schema_version == 3
+        else "192.168.20.0/24",
+    }
+
+
+def _switch_gateway(args: argparse.Namespace, gateway: str) -> None:
+    """Restore each gateway's draft when switching back in the wizard."""
+    if args.gateway == gateway:
+        return
+    fields = ("guest_bridge", "guest_subnet", *FIREWALL_FIELDS)
+    args.gateway_drafts[args.gateway] = {
+        field: getattr(args, field) for field in fields
+    }
+    args.gateway = gateway
+    values = args.gateway_drafts.get(gateway, _gateway_defaults(args))
+    for field in fields:
+        setattr(args, field, values.get(field))
+    if args.ipv6 != "host-and-guests":
+        args.routed_ipv6 = None
+
+
+def _setting_text(name: str, value: object) -> str:
+    if name == "host_ping":
+        return "yes" if value else "no"
+    if name == "ipv6" and value is None:
+        return "automatic"
+    if isinstance(value, list):
+        return " ".join(map(str, value))
+    return str(value or "")
+
+
+def _check_gateway_fields(args: argparse.Namespace) -> None:
+    for name in NETWORK_FIELDS:
+        value = getattr(args, name)
+        if value is None:
+            continue
+        if not _visible(args, name):
+            raise NetworkOptionError(
+                f"{field_name(name)} is incompatible with the selected gateway or IPv6 mode",
+                "gateway",
+                "ipv6",
+            )
+        if name == "ipv6" and value not in ("off", "host-only", "host-and-guests"):
+            raise NetworkOptionError(
+                "network.ipv6 must be off, host-only or host-and-guests", "ipv6"
+            )
+        try:
+            _option(name, _setting_text(name, value))
+        except ValueError as exc:
+            raise NetworkOptionError(f"{field_name(name)}: {exc}", name) from exc
+    if args.gateway == "firewall-vm":
+        try:
+            validate_sdn_id(args.guest_bridge)
+        except ValueError as exc:
+            raise NetworkOptionError(str(exc), "guest_bridge") from exc
+        if args.ipv6 == "host-and-guests" and not args.routed_ipv6:
+            raise NetworkOptionError(
+                "supply at least one routed IPv6 address or prefix for the firewall",
+                "routed_ipv6",
+            )
+
+
 def edit_settings(
     args: argparse.Namespace,
     nic_inventory: Callable[[], str] | None,
@@ -245,7 +402,8 @@ def edit_settings(
         rows = [terminal.Row("continue", "Continue with these settings")]
         for group, names in _OPTION_GROUPS.items():
             for name in names:
-                rows.append(terminal.Row(name, _setting_label(args, name), group))
+                if _visible(args, name):
+                    rows.append(terminal.Row(name, _setting_label(args, name), group))
         name = terminal.choose("Installation settings", rows, "continue")
         if name == "continue":
             try:
@@ -256,6 +414,7 @@ def edit_settings(
                 terminal.problem(str(exc))
                 continue
             try:
+                _check_gateway_fields(args)
                 if validate_network:
                     validate_network()
             except NetworkOptionError as exc:
@@ -283,26 +442,41 @@ def edit_settings(
             terminal.tell(nic_inventory())
             followup = False
         current = getattr(args, name)
-        previous = (
-            " ".join(current) if isinstance(current, list) else str(current or "")
-        )
+        previous = _setting_text(name, current)
         hints = {
             "web_allow_from": "space-separated IP addresses or CIDRs",
             "pin_nic": "space-separated MAC=NAME mappings",
             "guest_subnet": "IPv4 CIDR, e.g. 10.20.0.0/24",
             "guest_ipv6": "IPv6 prefix",
+            "transit_subnet": "private IPv4 /30",
+            "host_tcp_ports": "space-separated TCP ports",
+            "routed_ipv6": "space-separated IPv6 service addresses or prefixes",
             "iso": "path in rescue",
         }
         while True:
             if name in _CHOICES:
-                labels = {"layout": LAYOUTS, "web_access": WEB_ACCESS}.get(name, {})
+                labels = {
+                    "layout": LAYOUTS,
+                    "web_access": WEB_ACCESS,
+                    "gateway": GATEWAYS,
+                    "ipv6": IPV6_MODES,
+                }.get(name, {})
                 values = [terminal.Row(v, labels.get(v, v)) for v in _CHOICES[name]]
                 value = terminal.choose(
-                    _LABELS[name], values, previous, followup=followup
+                    _LABELS[name],
+                    values,
+                    previous if previous in _CHOICES[name] else values[0].key,
+                    followup=followup,
                 )
             else:
                 hint = hints.get(name, "")
-                if name in ("pin_nic", "guest_ipv6", "iso", "web_allow_from"):
+                if name in (
+                    "pin_nic",
+                    "guest_ipv6",
+                    "iso",
+                    "web_allow_from",
+                    "host_tcp_ports",
+                ):
                     hint += ", enter - to clear"
                 label = f"{_LABELS[name]} ({hint})" if hint else _LABELS[name]
                 value = terminal.ask(label, default=previous, followup=followup).strip()
@@ -311,19 +485,27 @@ def edit_settings(
                     "guest_ipv6",
                     "iso",
                     "web_allow_from",
+                    "host_tcp_ports",
                 ):
                     value = ""
             try:
                 if name in ("fqdn", "email"):
                     _validate_identity(name, value)
-                    parsed: str | Path | list[str] | None = value
+                    parsed: object = value
                 else:
                     parsed = _option(name, value)
+                if name == "guest_bridge" and args.gateway == "firewall-vm":
+                    validate_sdn_id(value)
                 if isinstance(parsed, Path) and (
                     not parsed.is_file() or not os.access(parsed, os.R_OK)
                 ):
                     raise ValueError(f"unreadable local ISO: {parsed}")
-                setattr(args, name, parsed)
+                if name == "gateway":
+                    _switch_gateway(args, value)
+                else:
+                    setattr(args, name, parsed)
+                if name == "ipv6" and value != "host-and-guests":
+                    args.routed_ipv6 = None
                 if name == "web_access" and previous != value:
                     if value == "allowlist":
                         _prompt_web_sources(args)
@@ -433,6 +615,36 @@ def _prompt_public_key(args: argparse.Namespace) -> None:
         return
 
 
+def _apply_defaults(args: argparse.Namespace) -> None:
+    defaults: dict[str, object] = {
+        "layout": DEFAULT_LAYOUT,
+        "target_firmware": "auto",
+        "iso": None,
+        "uplink_name": "nic0",
+        "uplink_bridge": "hetzwan0"
+        if args.schema_version == 3
+        else DEFAULT_UPLINK_BRIDGE,
+        "pin_nic": [],
+        "guest_ipv6": None,
+        "routed_ipv6": None,
+        "web_access": "public",
+        "web_allow_from": [],
+        "timezone": "UTC",
+        "repository": "no-subscription",
+        **_gateway_defaults(args),
+    }
+    for name, default in defaults.items():
+        value = getattr(args, name)
+        if value is None:
+            setattr(args, name, default)
+        elif name in NETWORK_FIELDS:
+            continue  # Check the complete topology once its defaults are known.
+        elif name == "web_allow_from":
+            args.web_allow_from = validate_web_sources(value)
+        else:
+            _option(name, _setting_text(name, value))
+
+
 def complete_options(
     args: argparse.Namespace,
     *,
@@ -453,35 +665,20 @@ def complete_options(
         )
     if args.web_access == "allowlist" and not args.web_allow_from:
         missing.append(field_name("web_allow_from"))
+    if (
+        args.gateway == "firewall-vm"
+        and args.ipv6 == "host-and-guests"
+        and not args.routed_ipv6
+    ):
+        missing.append(field_name("routed_ipv6"))
     if missing and not interactive:
         raise ValueError("missing required answers: " + ", ".join(missing))
 
-    defaults: dict[str, str | list[str] | None] = {
-        "layout": DEFAULT_LAYOUT,
-        "target_firmware": "auto",
-        "iso": None,
-        "uplink_name": "nic0",
-        "uplink_bridge": DEFAULT_UPLINK_BRIDGE,
-        "guest_bridge": DEFAULT_GUEST_BRIDGE,
-        "pin_nic": [],
-        "guest_subnet": "192.168.20.0/24",
-        "guest_ipv6": None,
-        "web_access": "public",
-        "web_allow_from": [],
-        "timezone": "UTC",
-        "repository": "no-subscription",
-    }
-    for name, default in defaults.items():
-        value = getattr(args, name)
-        if value is None:
-            setattr(args, name, default)
-        elif name == "pin_nic":
-            for pin in value:
-                parse_nic_pin(pin)
-        elif name == "web_allow_from":
-            args.web_allow_from = validate_web_sources(value)
-        else:
-            _option(name, str(value))
+    choose_gateway = (
+        interactive and args.schema_version == 3 and args.gateway not in GATEWAYS
+    )
+    if args.schema_version == 3 and args.gateway is None:
+        args.gateway = "pve"
     for field, label in (
         ("fqdn", "Fully qualified hostname"),
         ("email", "Notification email"),
@@ -500,9 +697,31 @@ def complete_options(
             break
     if not (args.ssh_public_key or args.ssh_key):
         _prompt_public_key(args)
+    if choose_gateway:
+        if args.gateway not in GATEWAYS:
+            terminal.problem(
+                f"Unknown network.gateway {args.gateway!r}. Choose a gateway."
+            )
+        args.gateway = terminal.choose(
+            "Which gateway should workload VMs use?",
+            [terminal.Row(key, label) for key, label in GATEWAYS.items()],
+            "pve",
+        )
+    _apply_defaults(args)
     if interactive and args.web_access == "allowlist" and not args.web_allow_from:
         _prompt_web_sources(args)
-    if interactive and missing:
+    needs_review = bool(missing or choose_gateway)
+    if not needs_review:
+        try:
+            _check_gateway_fields(args)
+            if interactive and validate_network:
+                validate_network()
+        except NetworkOptionError as exc:
+            if not interactive:
+                raise
+            terminal.problem(str(exc))
+            needs_review = True
+    if interactive and needs_review:
         while True:
             edit_settings(args, nic_inventory, validate_network, disk_inventory)
             if args.disk:
@@ -517,6 +736,7 @@ def complete_options(
                 args.disk = selected
                 break
     args.web_allow_from = web_mode_sources(args.web_access, args.web_allow_from)
+    _check_gateway_fields(args)
     validate_disk_count(args.layout, len(args.disk))
 
 

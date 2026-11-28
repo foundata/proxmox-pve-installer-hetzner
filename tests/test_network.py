@@ -287,6 +287,7 @@ def test_guide_repairs_network_with_rescue_inventory(
     routes[0]["gateway"] = "10.0.0.1"
     args = argparse.Namespace(action="plan", answer_file=None)
     load_answers(args)
+    args.gateway = "pve"
     args.fqdn = "pve.example.org"
     args.ssh_public_key = "fixture"
     args.disk = ["/dev/a", "/dev/b"]
@@ -337,6 +338,7 @@ def test_guide_can_correct_a_pin_from_the_answer_file(
 ) -> None:
     args = argparse.Namespace(action="plan", answer_file=None)
     load_answers(args)
+    args.gateway = "pve"
     args.email = "admin@example.org"
     args.ssh_public_key = "fixture"
     args.disk = ["/dev/a", "/dev/b"]
@@ -353,3 +355,143 @@ def test_guide_can_correct_a_pin_from_the_answer_file(
         ),
     )
     assert args.pin_nic == [f"{SPARE}=spare0"]
+
+
+def test_native_gateway_selection(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+) -> None:
+    from pve_install_hetzner.gateway import GatewaySettings
+
+    links, _, routes6 = rescue
+    settings = GatewaySettings(gateway="firewall-vm")
+    kwargs = {"uplink_bridge": "hetzwan0", "guest_bridge": "lan0"}
+    plan = net.network_config(None, None, topology=settings, **kwargs)
+    assert plan.ipv6_mode == "off"
+    assert "iptables-legacy" not in plan.interfaces
+    assert "iface hetzwan0 inet static" in plan.interfaces
+    assert "iface lan0 " not in plan.interfaces
+    with pytest.raises(ValueError, match="rescue interface"):
+        net.network_config(
+            None,
+            None,
+            topology=GatewaySettings(gateway="firewall-vm", wan_vnet="enp2s0"),
+            **kwargs,
+        )
+    with pytest.raises(ValueError, match="/30"):
+        net.network_config(
+            None,
+            None,
+            topology=GatewaySettings(
+                gateway="firewall-vm", transit_subnet="192.168.200.0/24"
+            ),
+            **kwargs,
+        )
+    routes6.extend(
+        [
+            {"dev": "dummy0", "gateway": "fe80::1"},
+            {"dev": "dummy1", "gateway": "fe80::2"},
+        ]
+    )
+    links[1]["addr_info"].append(
+        {"local": "2001:db8::1", "prefixlen": 64, "family": "inet6", "scope": "global"}
+    )
+    assert (
+        net.network_config(None, None, topology=settings, **kwargs).ipv6_mode == "off"
+    )
+    assert (
+        net.network_config(
+            None,
+            None,
+            topology=GatewaySettings(gateway="firewall-vm", ipv6="off"),
+            **kwargs,
+        ).ipv6_mode
+        == "off"
+    )
+
+
+@pytest.mark.parametrize(
+    ("gateway", "lan", "subnet"),
+    [("pve", "vmbr0", "192.168.200.0/24"), ("firewall-vm", "lan0", "192.168.200.0/30")],
+)
+def test_reviewed_gateway_reloads_identically(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+    gateway: str,
+    lan: str,
+    subnet: str,
+) -> None:
+    from pve_install_hetzner import cli
+    from pve_install_hetzner.answer_files import save_answers
+
+    answer = tmp_path / "answers.toml"
+    answer.write_text(
+        f'schema-version = 3\nnetwork.gateway = "{gateway}"\n'
+        'host.fqdn = "node.example.org"\nhost.email = "ops@example.org"\n'
+        'access.ssh-public-key = "test"\nstorage.disks = ["/dev/a", "/dev/b"]\n'
+    )
+
+    def preview(path: Path) -> tuple[argparse.Namespace, net.NetworkPlan]:
+        args = cli.argument_parser().parse_args(["plan", "--answer-file", str(path)])
+        load_answers(args)
+        guidance.complete_options(args, interactive=False, disk_inventory=lambda: [])
+        return args, cli.selected_network(args)
+
+    args, network = preview(answer)
+    assert network.guest_bridge == lan
+    assert network.ipv6_mode == "off"
+    monkeypatch.setattr(
+        cli, "resolvers", lambda: "nameserver 2001:db8::53\nnameserver 192.0.2.53\n"
+    )
+    files = cli.planned_files(args, network)
+    assert files["/etc/resolv.conf"] == "nameserver 192.0.2.53\n"
+    if gateway == "firewall-vm":
+        settings = json.loads(files["/etc/pve-install-hetzner/sdn.json"])
+        assert settings["transit"] == subnet
+        assert settings["dns"] == "192.0.2.53"
+    else:
+        assert subnet in files["/etc/pve-install-hetzner/gateway.nft"]
+    args.ipv6 = network.ipv6_mode
+    saved = tmp_path / "reviewed.toml"
+    save_answers(args, saved)
+    assert preview(saved)[1] == network
+    monkeypatch.setattr(cli, "resolvers", lambda: "nameserver 2001:db8::53\n")
+    with pytest.raises(ValueError, match="only IPv6 DNS"):
+        cli.planned_files(args, network)
+
+
+def test_login_instructions_follow_reserved_management_ports(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+) -> None:
+    from pve_install_hetzner import cli
+    from pve_install_hetzner.gateway import GatewaySettings
+
+    network = net.network_config(
+        None,
+        None,
+        uplink_bridge="hetzwan0",
+        guest_bridge="lan0",
+        topology=GatewaySettings(gateway="firewall-vm"),
+    )
+    args = argparse.Namespace(
+        gateway="firewall-vm", host_tcp_ports=[22], web_access="public"
+    )
+    assert cli.management_endpoints(args, network) == (None, network.address)
+    args.host_tcp_ports = [8006]
+    assert cli.management_endpoints(args, network) == (network.address, None)
+    args.web_access = "ssh-tunnel"
+    with pytest.raises(ValueError, match="no remote management path"):
+        cli.management_endpoints(args, network)
+    links, _, routes = rescue
+    links[1]["addr_info"].append(
+        {"local": "2001:db8::2", "prefixlen": 64, "family": "inet6", "scope": "global"}
+    )
+    routes.append({"dev": "enp1s0", "gateway": "fe80::1"})
+    dual = net.network_config(
+        None,
+        None,
+        uplink_bridge="hetzwan0",
+        guest_bridge="lan0",
+        topology=GatewaySettings(gateway="firewall-vm"),
+    )
+    assert cli.management_endpoints(args, dual) == (None, "2001:db8::2")

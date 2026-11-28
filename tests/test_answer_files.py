@@ -38,7 +38,7 @@ def test_file_paths_follow_answer_location(tmp_path: Path) -> None:
     "content",
     [
         "schema-version = true",
-        "schema-version = 3",
+        "schema-version = 4",
         "[unknown]",
         "[host]\nmail = 'operator@example.org'",
         "[host]\nemail = 4",
@@ -115,6 +115,70 @@ def test_custom_bridges_round_trip(tmp_path: Path) -> None:
     save_answers(args, path)
     load_answers(args)
     assert (args.uplink_bridge, args.guest_bridge) == ("public0", "lan0")
+
+
+@pytest.mark.parametrize("ports", [[], [22, 8006], [2222, 443, 65535]])
+def test_firewall_table_round_trip(tmp_path: Path, ports: list[int]) -> None:
+    path = tmp_path / "firewall.toml"
+    config = f"""
+schema-version = 3
+[network]
+gateway = "firewall-vm"
+ipv6 = "host-and-guests"
+[network.firewall]
+zone = "zone2"
+wan-vnet = "fw2wan"
+transit-subnet = "192.168.222.0/30"
+routed-ipv6 = ["2001:db8:100::101/128"]
+host-tcp-ports = {ports}
+host-ping = false
+"""
+    args = read(path, config)
+    assert args.schema_version == 3 and args.host_tcp_ports == ports
+    assert args.host_ping is False and args.routed_ipv6 == ["2001:db8:100::101/128"]
+    save_answers(args, path)
+    assert tomllib.loads(path.read_text()) == tomllib.loads(config)
+    load_answers(args)
+    assert args.zone == "zone2" and args.transit_subnet == "192.168.222.0/30"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'network.firewall.host-ping = "false"',
+        "network.firewall.host-tcp-ports = [22, true]",
+        "network.firewall.host-tcp-ports = [0]",
+        "network.firewall.host-tcp-ports = [65536]",
+        "network.firewall.host-tcp-ports = [22, 22]",
+        "network.firewall.routed-ipv6 = [64]",
+        "network.firewall.routed-ipv6 = []",
+        "network.firewall.zone = true",
+        'network.firewall = "zone0"',
+        'network.firewall.unknown = "example"',
+        'network.guest-ipv6 = "2001:db8::/80"',
+    ],
+)
+def test_malformed_schema_three_options(tmp_path: Path, line: str) -> None:
+    with pytest.raises(ValueError):
+        read(tmp_path / "wrong.toml", "schema-version = 3\n" + line)
+
+
+@pytest.mark.parametrize(
+    "version", ["", "schema-version = 1\n", "schema-version = 2\n"]
+)
+@pytest.mark.parametrize(
+    "field",
+    [
+        'network.gateway = "pve"',
+        'network.ipv6 = "off"',
+        "network.firewall.host-ping = true",
+    ],
+)
+def test_legacy_files_reject_new_fields(
+    tmp_path: Path, version: str, field: str
+) -> None:
+    with pytest.raises(ValueError, match="requires schema-version = 3"):
+        read(tmp_path / "legacy.toml", version + field)
 
 
 def test_piped_password_reference_and_conflicts(tmp_path: Path) -> None:

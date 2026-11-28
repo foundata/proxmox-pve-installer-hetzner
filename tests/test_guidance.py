@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from pve_install_hetzner import guidance, terminal
-from pve_install_hetzner.answer_files import field_name, load_answers
+from pve_install_hetzner.answer_files import field_name, load_answers, save_answers
 
 DISKS = [
     ("/dev/disk/by-id/wwn-1", "SSD SN1 250 GB"),
@@ -25,6 +25,7 @@ HASH = "$6$testsalt$" + "a" * 86
 def settings(**fields: object) -> argparse.Namespace:
     args = argparse.Namespace(action="install", unattended=False, answer_file=None)
     load_answers(args)
+    args.gateway = "pve"
     for name, value in fields.items():
         setattr(args, name, value)
     return args
@@ -152,8 +153,154 @@ def test_complete_noninteractive_answers_need_no_questions_or_inventory() -> Non
     assert args.timezone == "UTC"
     assert args.web_access == "public"
     assert args.uplink_name == "nic0"
-    assert (args.uplink_bridge, args.guest_bridge) == ("wanbr01", "vmbr0")
+    assert (args.uplink_bridge, args.guest_bridge) == ("hetzwan0", "vmbr0")
+    assert args.guest_subnet == "192.168.200.0/24"
+    assert args.zone is None and args.ipv6 is None
+
+
+@pytest.mark.parametrize(
+    ("version", "public", "private"),
+    [
+        ("", "vmbr0", "vmbr1"),
+        ("schema-version=1", "vmbr0", "vmbr1"),
+        ("schema-version=2", "wanbr01", "vmbr0"),
+    ],
+)
+def test_legacy_network_defaults_survive_review_and_save(
+    tmp_path: Path, version: str, public: str, private: str
+) -> None:
+    path = tmp_path / "older.toml"
+    path.write_text(version + '\nnetwork.guest-ipv6 = "2001:db8:1:2::/80"')
+    args = argparse.Namespace(answer_file=path)
+    load_answers(args)
+    args.fqdn, args.email, args.ssh_public_key = (
+        "pve.example.org",
+        "ops@example.org",
+        KEY,
+    )
+    args.disk = [d[0] for d in DISKS]
+    guide(args, interactive=False)
+    save_answers(args, path)
+    load_answers(args)
+    assert args.schema_version == 2 and args.gateway is None
+    assert (args.uplink_bridge, args.guest_bridge) == (public, private)
     assert args.guest_subnet == "192.168.20.0/24"
+    assert args.guest_ipv6 == "2001:db8:1:2::/80"
+
+
+def test_choose_firewall_gateway_and_switch_back_preserves_drafts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = settings(
+        fqdn="pve.example.org",
+        email="ops@example.org",
+        ssh_public_key=KEY,
+        disk=[d[0] for d in DISKS],
+        gateway=None,
+    )
+    entries = [
+        "firewall-vm",
+        "transit-subnet",
+        "192.168.222.0/30",
+        "host-ping",
+        "no",
+        "host-tcp-ports",
+        "22 2222",
+        "ipv6",
+        "host-and-guests",
+        "",  # a routed IPv6 address or prefix is now mandatory
+        "routed-ipv6",
+        "2001:db8::100",
+        "gateway",
+        "pve",
+        "gateway",
+        "firewall-vm",
+        "",
+    ]
+    with patch("builtins.input", side_effect=entries):
+        guide(args)
+    menu = capsys.readouterr().err
+    assert "Which gateway should workload VMs use?" in menu
+    assert (
+        "PVE gateway, flat network" in menu
+        and "Firewall gateway, optional subnetting" in menu
+    )
+    assert "supply at least one routed IPv6 address" in menu
+    assert args.guest_subnet is None and args.guest_bridge == "lan0"
+    assert args.zone == "zone0" and args.wan_vnet == "fw0wan"
+    assert args.transit_subnet == "192.168.222.0/30"
+    assert args.ipv6 == "host-and-guests" and args.routed_ipv6 == ["2001:db8::100/128"]
+    args.answer_file = tmp_path / "reviewed.toml"
+    save_answers(args, args.answer_file)
+    load_answers(args)
+    guide(args, interactive=False)
+    assert args.host_tcp_ports == [22, 2222] and args.host_ping is False
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ({"gateway": "firewall-vm", "guest_subnet": "192.168.1.0/24"}, "incompatible"),
+        ({"gateway": "pve", "host_ping": False}, "incompatible"),
+        ({"gateway": "firewall-vm", "guest_bridge": "lan_0"}, "SDN"),
+        ({"gateway": "firewall-vm", "transit_subnet": "192.168.1.0/24"}, "/30"),
+        (
+            {"gateway": "firewall-vm", "ipv6": "host-and-guests"},
+            "network.firewall.routed-ipv6",
+        ),
+        (
+            {
+                "gateway": "firewall-vm",
+                "ipv6": "host-only",
+                "routed_ipv6": ["2001:db8::100"],
+            },
+            "incompatible",
+        ),
+        ({"ipv6": "automatic"}, "network.ipv6"),
+    ],
+)
+def test_conflicting_or_incomplete_schema_three_network_answers(
+    fields: dict[str, object], error: str
+) -> None:
+    args = settings(
+        fqdn="pve.example.org",
+        email="ops@example.org",
+        ssh_public_key=KEY,
+        disk=[d[0] for d in DISKS],
+        **fields,
+    )
+    with pytest.raises(ValueError, match=error):
+        guide(args, interactive=False)
+
+
+def test_complete_answer_file_with_invalid_gateway_values_is_editable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "fix.toml"
+    path.write_text(
+        'schema-version = 3\nhost.fqdn = "pve.example.org"\nhost.email = "ops@example.org"\n'
+        f'access.ssh-public-key = "{KEY}"\nstorage.disks = ["/dev/a", "/dev/b"]\n'
+        'network.gateway = "firewall-vm"\nnetwork.ipv6 = "typo"\n'
+        'network.firewall.transit-subnet = "192.168.222.0/24"\n'
+    )
+    args = argparse.Namespace(answer_file=path)
+    load_answers(args)
+    entries = [
+        "ipv6",
+        "host-and-guests",
+        "transit-subnet",
+        "bad",
+        "192.168.222.0/30",
+        "",
+        "routed-ipv6",
+        "2001:db8::80",
+        "",
+    ]
+    with patch("builtins.input", side_effect=entries):
+        guide(args)
+    assert (args.ipv6, args.transit_subnet) == ("host-and-guests", "192.168.222.0/30")
+    assert args.routed_ipv6 == ["2001:db8::80/128"]
+    assert "network.ipv6 must be" in capsys.readouterr().err
 
 
 def test_missing_answers_are_reported_together_without_prompts() -> None:

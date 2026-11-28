@@ -62,7 +62,13 @@ class FirmwareCliTest(unittest.TestCase):
         self.install = Mock()
         self.pin = Mock()
         self.detect = Mock()
-        network = Mock(address="192.0.2.1", interfaces="interfaces", sysctl="")
+        network = Mock(
+            address="192.0.2.1",
+            interfaces="interfaces",
+            sysctl="",
+            ipv6_mode=None,
+            files={},
+        )
         network.preview.return_value = "nic0 on vmbr0"
         network.routing = ("Guest IPv4 via vmbr1",)
         self.build_network = Mock(return_value=network)
@@ -193,6 +199,7 @@ class FirmwareCliTest(unittest.TestCase):
             [],
             uplink_bridge="wanbr01",
             guest_bridge="lan_42",
+            topology=None,
         )
         with output.open("rb") as saved:
             network = tomllib.load(saved)["network"]
@@ -299,6 +306,7 @@ class FirmwareCliTest(unittest.TestCase):
             "ops@example.net",
             "",
             "ssh-ed25519 test",
+            "pve",
             "",
             "2 1",
             "details",

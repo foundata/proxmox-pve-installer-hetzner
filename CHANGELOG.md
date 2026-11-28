@@ -14,7 +14,19 @@ and the project adheres to
 
 ## [Unreleased]
 
-- Nothing worth mentioning right now.
+### Added
+
+- Choose a flat PVE gateway or a firewall VM gateway in the wizard and schema 3
+  answer files. The firewall gateway includes a dedicated WAN lease and an
+  isolated workload VNet.
+- Choose host-only IPv6, routed guest IPv6 or IPv4-only networking. The flat
+  gateway supports SLAAC and persistent nftables rules for publishing guest
+  services.
+
+### Changed
+
+- New installs use `hetzwan0` for the uplink bridge and `192.168.200.0/24` for
+  flat guest networks. Older answer files retain their network settings.
 
 ## [2.1.1] - 2026-11-28
 

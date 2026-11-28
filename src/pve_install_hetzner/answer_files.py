@@ -33,7 +33,19 @@ FIELDS = {
     "network.guest-subnet": "guest_subnet",
     "network.guest-ipv6": "guest_ipv6",
     "network.nic-pins": "pin_nic",
+    "network.gateway": "gateway",
+    "network.ipv6": "ipv6",
+    "network.firewall.zone": "zone",
+    "network.firewall.wan-vnet": "wan_vnet",
+    "network.firewall.transit-subnet": "transit_subnet",
+    "network.firewall.host-tcp-ports": "host_tcp_ports",
+    "network.firewall.host-ping": "host_ping",
+    "network.firewall.routed-ipv6": "routed_ipv6",
 }
+
+FIREWALL_FIELDS = tuple(
+    attr for name, attr in FIELDS.items() if name.startswith("network.firewall.")
+)
 
 
 def field_name(attribute: str) -> str:
@@ -47,12 +59,30 @@ def _text(value: object, name: str) -> str:
     return value
 
 
-def _value(name: str, value: object, directory: Path) -> str | Path | list[str]:
+def _value(name: str, value: object, directory: Path) -> object:
     if name == "network.nic-pins":
         if not isinstance(value, dict):
             raise ValueError(f"{name} requires a table of MAC addresses and names")
         return [f"{mac}={_text(nic, name)}" for mac, nic in value.items()]
-    if name in ("storage.disks", "access.web-allow-from"):
+    if name == "network.firewall.host-ping":
+        if type(value) is not bool:
+            raise ValueError(f"{name} requires a boolean")
+        return value
+    if name == "network.firewall.host-tcp-ports":
+        if (
+            not isinstance(value, list)
+            or not all(type(port) is int and 1 <= port <= 65535 for port in value)
+            or len(set(value)) != len(value)
+        ):
+            raise ValueError(
+                f"{name} requires an array of distinct TCP ports from 1 to 65535"
+            )
+        return value
+    if name in (
+        "storage.disks",
+        "access.web-allow-from",
+        "network.firewall.routed-ipv6",
+    ):
         if not isinstance(value, list) or not value:
             raise ValueError(f"{name} requires a nonempty array of strings")
         entries = [_text(entry, name) for entry in value]
@@ -70,10 +100,33 @@ def _value(name: str, value: object, directory: Path) -> str | Path | list[str]:
     return text
 
 
+def _fields(
+    table: str, items: object, path: Path, version: int
+) -> Iterator[tuple[str, object]]:
+    if not any(field.startswith(table + ".") for field in FIELDS):
+        raise ValueError(f"{path}: unknown answer table {table!r}")
+    if not isinstance(items, dict):
+        raise ValueError(f"{path}: {table} must be a TOML table")
+    for key, value in items.items():
+        name = f"{table}.{key}"
+        if "." in key:
+            raise ValueError(f"{path}: unknown answer {key!r} in [{table}]")
+        if name in FIELDS:
+            yield name, value
+        elif name == "network.firewall":
+            if version < 3:
+                raise ValueError(f"{path}: {name} requires schema-version = 3")
+            yield from _fields(name, value, path, version)
+        else:
+            raise ValueError(f"{path}: unknown answer {name!r}")
+
+
 def load_answers(args: argparse.Namespace) -> None:
     """Load typed answers, leaving omitted settings available for the wizard."""
     for attr in FIELDS.values():
         setattr(args, attr, None)
+    args.gateway_drafts = {}
+    args.schema_version = 3
     path: Path | None = args.answer_file
     if path is None:
         return
@@ -83,28 +136,30 @@ def load_answers(args: argparse.Namespace) -> None:
         except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise ValueError(f"{path}: invalid TOML: {exc}") from exc
     version = answers.pop("schema-version", 1)
-    if type(version) is not int or version not in (1, 2):
+    if type(version) is not int or version not in (1, 2, 3):
         raise ValueError(
-            f"{path}: unsupported schema-version (expected integer 1 or 2)"
+            f"{path}: unsupported schema-version (expected integer 1, 2 or 3)"
         )
+    args.schema_version = version
     if version == 1:
         args.uplink_bridge = "vmbr0"
         args.guest_bridge = "vmbr1"
     directory = path.absolute().parent
     for table, items in answers.items():
-        if not any(field.startswith(table + ".") for field in FIELDS):
+        if "." in table:
             raise ValueError(f"{path}: unknown answer table {table!r}")
-        if not isinstance(items, dict):
-            raise ValueError(f"{path}: {table} must be a TOML table")
-        for key, value in items.items():
-            name = f"{table}.{key}"
-            if name not in FIELDS:
-                raise ValueError(f"{path}: unknown answer {name!r}")
+        for name, value in _fields(table, items, path, version):
             if version == 1 and name in (
                 "network.uplink-bridge",
                 "network.guest-bridge",
             ):
                 raise ValueError(f"{path}: {name} requires schema-version = 2")
+            if version < 3 and name in ("network.gateway", "network.ipv6"):
+                raise ValueError(f"{path}: {name} requires schema-version = 3")
+            if version == 3 and name == "network.guest-ipv6":
+                raise ValueError(
+                    f"{path}: use network.ipv6 in schema 3; network.guest-ipv6 belongs to older schemas"
+                )
             setattr(args, FIELDS[name], _value(name, value, directory))
     if args.ssh_key and args.ssh_public_key:
         raise ValueError(
@@ -155,13 +210,13 @@ def save_answers(args: argparse.Namespace, path: Path) -> None:
     """Atomically save the reviewed settings, including only credential references."""
     import tomli_w
 
-    document: dict[str, object] = {"schema-version": 2}
+    document: dict[str, object] = {"schema-version": max(2, args.schema_version)}
     tables: dict[str, dict[str, object]] = {}
     for field, attr in FIELDS.items():
         value = getattr(args, attr)
-        if value is None or value == []:
+        if value is None or (value == [] and attr != "host_tcp_ports"):
             continue
-        table, key = field.split(".")
+        table, key = field.rsplit(".", 1)
         if attr == "pin_nic":
             value = dict(pin.split("=", 1) for pin in value)
         elif isinstance(value, Path):
@@ -173,6 +228,8 @@ def save_answers(args: argparse.Namespace, path: Path) -> None:
         elif attr == "disk":
             value = [str(Path(disk).absolute()) for disk in value]
         tables.setdefault(table, {})[key] = value
+    if firewall := tables.pop("network.firewall", None):
+        tables.setdefault("network", {})["firewall"] = firewall
     document.update(tables)
     with _answer_directory(path.parent) as directory:
         destination = directory / path.name
