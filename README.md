@@ -92,68 +92,20 @@ Please check that the server meets the requirements:
 
 ### From rescue to first login<a id="quick-start"></a>
 
-After [installing the CLI in rescue](#installation), start the guide in a
-terminal. If the connection is unreliable, run it inside `tmux`.
+1. [Install the CLI in rescue](#installation) and run `pve-install-hetzner` in
+   an SSH terminal. Use `tmux` if the connection is unreliable.
 
-```sh
-pve-install-hetzner
-```
+2. Review the selected disks in order, their serial numbers, the boot mode and
+   the management address. Supply your workstation's public SSH key for root
+   access to the installed host.
 
-1. Enter the node's fully qualified hostname and notification email. For root
-   SSH access to the installed host, paste one public key from your workstation
-   (for example, the line printed by `cat ~/.ssh/id_ed25519.pub`) or choose
-   its public key file in rescue. Check the displayed SHA-256 fingerprint.
+3. Set the root password and type the displayed `ERASE` phrase.
+   **Confirming authorizes overwriting the selected disks.**
 
-2. Review the grouped settings. Use ↑/↓ to highlight a setting such as
-   **Guest IPv4 subnet**, then Enter to edit it. For **Timezone**, Enter keeps
-   the current zone (initially `UTC`). Type `Europe/Berlin` directly, search for
-   `Berlin`, or enter `?` to browse the list. Choose
-   **Continue with these settings** when ready. At the disk list, use Space to
-   select disks in the intended order. Space again removes a disk. Check their
-   models, serials and capacities, then press Enter to review. On a basic
-   terminal, enter menu numbers and specify disk order with spaces or commas,
-   for example `2 1`.
-
-3. Check disk health, mirror pairs for RAID10, the disk boot mode, management
-   addresses and guest routing. Choose **Show /etc/network/interfaces** for
-   the full configuration. Use **Edit settings** or **Change disks** to revise
-   the plan.
-   Compare drive warnings with the individual drive logs. Some controllers
-   cannot report health for their member drives. A blocked plan exits before
-   installation. For a Secure Boot warning, [check the firmware](#firmware)
-   and restart rescue after adjusting it.
-
-4. Choose **Continue installation** when ready. Enter on **Cancel** exits. Set
-   the root password for the Proxmox VE web UI. The installer prepares any
-   missing native tools, verifies the ISO and asks you to type the displayed
-   `ERASE` phrase with the selected disk paths.
-   **Confirming authorizes overwriting the selected disks.** Follow the
-   installation in the serial log under `/root/pve-console-*.log`.
-
-5. When the installer reports success, reboot with `systemctl reboot`.
-
-6. Open the web interface from your workstation and sign in as `root@pam` with
-   the root password you set during installation. Use the address printed by
-   the installer for the **Web interface access** mode you selected.
-
-   - **Direct HTTPS (default).** Open `https://SERVER_IP:8006/`. If you filter
-     incoming traffic, allow TCP 8006 from your administration network.
-   - **Allowlist.** Open the same HTTPS address from one of your configured
-     source addresses or networks. You can also connect through the SSH tunnel.
-   - **SSH tunnel only.** On your workstation, replace `~/.ssh/your-private-key`
-     with the path to the private key matching the public key you supplied
-     during installation. Leave the tunnel open and browse to
-     <https://localhost:8006/>.
-
-     ```sh
-     ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
-     ```
-
-   Replace `SERVER_IP` with the server's address. Root SSH requires your key
-   in every mode. Rescue and the installed host have different SSH host keys.
-   If SSH reports a change, verify the new fingerprint from the Hetzner KVM
-   console with
-   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+4. When installation succeeds, run `systemctl reboot`. Open the URL printed by
+   the installer and sign in as `root@pam` with the password you set. See
+   [web access](#network-repositories) for direct HTTPS and SSH tunnels, or
+   [troubleshooting](#installation-stopped) if SSH reports a changed host key.
 
 ### Scripted installation<a id="automation"></a>
 
@@ -335,6 +287,15 @@ to the web UI and API are rejected before TLS. SSH stays reachable according
 to your existing host and Hetzner firewall rules. An SSH tunnel from a host
 with SSH access can still reach the loopback endpoint.
 
+For direct HTTPS, open `https://SERVER_IP:8006/` from your workstation. If you
+filter incoming traffic, allow TCP 8006 from your administration network. For
+tunnel access, use the private key matching the public key you supplied during
+installation. Leave this command running and open <https://localhost:8006/>.
+
+```sh
+ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
+```
+
 When restoring VMs or containers, match each guest NIC to the bridge role
 shown in the installation plan. Attaching guests to the public bridge puts
 their MACs on the provider network and requires the corresponding Hetzner IP/MAC
@@ -424,6 +385,10 @@ On a healthy installation, expect these results.
   `install` printed a serial log path (`/root/pve-console-*.log`), inspect that
   file before rebooting. A fresh installation overwrites the selected disks.
   Check the selection again before retrying.
+- **SSH reports a changed host key.** Rescue and the installed host have
+  different keys. Verify the installed host fingerprint from the Hetzner remote
+  console with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` before
+  accepting it.
 - **Proxmox booted, but SSH is unreachable.** From the Hetzner KVM console, run
   `journalctl -b -u proxmox-first-boot-network-pre -u networking`. Compare the
   MAC address of the pinned uplink and the routes on the public bridge with
