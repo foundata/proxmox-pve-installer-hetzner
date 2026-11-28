@@ -36,6 +36,7 @@ a TOML answer file before installing. Storage defaults to a ZFS mirror.
 - [Installation](#installation)
 - [Usage](#usage)
   - [From rescue to first login](#quick-start)
+  - [Network designs](#network-designs)
   - [Scripted installation](#automation)
 - [Storage layouts](#storage)
 - [Disk firmware and Secure Boot](#firmware)
@@ -44,6 +45,7 @@ a TOML answer file before installing. Storage defaults to a ZFS mirror.
 - [Verification and recovery](#recovery)
   - [Post-boot checks](#post-boot)
   - [Troubleshooting](#troubleshooting)
+- [FAQ](#faq)
 - [Contributing](#contributing)
 - [Licensing, copyright](#licensing-copyright)
   - [Trademarks](#trademarks)
@@ -114,9 +116,9 @@ Please check that the server meets the requirements:
 1. [Install the CLI in rescue](#installation) and run `pve-install-hetzner` in
    an SSH terminal. Use `tmux` if the connection is unreliable.
 
-2. Review the selected disks in order, their serial numbers, the boot mode and
-   the management address. Supply your workstation's public SSH key for root
-   access to the installed host.
+2. Choose a [network design](#network-designs). Review the selected disks in
+   order, their serial numbers, the boot mode and the management address. Supply
+   your workstation's public SSH key for root access to the installed host.
 
 3. Set the root password and type the displayed `ERASE` phrase.
    **Confirming authorizes overwriting the selected disks.**
@@ -125,6 +127,58 @@ Please check that the server meets the requirements:
    the installer and sign in as `root@pam` with the password you set. See
    [web access](#network-repositories) for direct HTTPS and SSH tunnels, or
    [troubleshooting](#installation-stopped) if SSH reports a changed host key.
+
+### Network designs<a id="network-designs"></a>
+
+|                        |               PVE gateway, flat network (default)                | Firewall gateway, optional subnetting |
+| ---------------------- | ---------------------------------------------------------------- | ------------------------------------- |
+| Attach workload VMs to | `vmbr0`                                                          | `lan0`, or another workload VNet      |
+| Guest IPv4 gateway     | PVE at `192.168.200.1/24`. Set guest addresses and DNS manually. | The firewall VM's LAN address. Configure LAN addressing and DHCP on the appliance. |
+| Incoming services      | Publish individual guest services on PVE.                        | PVE keeps management traffic and forwards other incoming IPv4 connections to the appliance. Publish services there. |
+
+#### PVE gateway, flat network<a id="pve-gateway"></a>
+
+```mermaid
+flowchart TD
+    H["Hetzner Upstream"] --- U["nic0 · hetzwan0"]
+    U --- P["PVE Host OS · SSH and web UI"]
+    P --- B["vmbr0 · 192.168.200.1/24"]
+    B --- V["Workload VMs · 192.168.200.X/24"]@{ "shape": "procs" }
+```
+
+PVE masquerades outbound guest IPv4 traffic. With guest IPv6 enabled, PVE
+advertises the routed /64 on the guest bridge for automatic addressing. By
+default the host filters incoming connections to guests in both address
+families.
+
+#### Firewall gateway, optional subnetting<a id="firewall-gateway"></a>
+
+```mermaid
+flowchart TD
+    H["Hetzner Upstream"] --- U["nic0 · hetzwan0"]
+    U --- P["PVE Host OS · SSH and web UI"]
+    P --- T["fw0wan · 192.168.200.1/30"]
+    T --- F{"Firewall VM · WAN 192.168.200.2/30"}
+    F --- L0[lan0] --- V0["Workload VMs · 192.168.200.X/24"]@{ "shape": "procs" }
+    F -. optional .- L1[lan1] --- V1["Workload VMs · 192.168.201.X/24"]@{ "shape": "procs" }
+    F -. optional .- LN[lanN] --- VN["Workload VMs · 192.168.20N.X/24"]@{ "shape": "procs" }
+```
+
+The installer creates an isolated transit network for a firewall VM, such as
+OPNsense or another virtual appliance. Create the VM, attach its WAN to `fw0wan`
+and select DHCP. Proxmox SDN assigns the single WAN lease, `192.168.200.2`, with
+PVE at `192.168.200.1` as its gateway. Allow private IPv4 addresses on the
+appliance WAN. Attach its LAN to `lan0` and configure a separate subnet there.
+PVE masquerades the transit address, so enable outbound IPv4 NAT on the
+appliance for private workloads. Proxmox classifies SDN IPAM and DHCP as
+technology previews.
+
+PVE retains TCP 22 and 8006, IPv4 echo requests and required control traffic by
+default. Web access still follows `access.web`. With guest IPv6 enabled,
+configure `fe80::2/64` on the appliance WAN and use `fe80::1` on that link as
+its IPv6 gateway. PVE routes your selected service addresses or prefixes to it.
+Management remains reachable while the appliance is offline.
+[Proxmox SDN and DHCP](https://pve.proxmox.com/pve-docs/chapter-pvesdn.html#pvesdn_config_dhcp)
 
 ### Scripted installation<a id="automation"></a>
 
@@ -137,7 +191,7 @@ Replace the example administration addresses with the public source addresses
 that the installed server will see from your network or VPN.
 
 ```toml
-schema-version = 2
+schema-version = 3
 
 [host]
 email = "ops@example.org"
@@ -152,9 +206,24 @@ web-allow-from = ["198.51.100.24", "2001:db8:1234::/48"]
 layout = "zfs-mirror"
 
 [network]
-uplink-bridge = "wanbr01"
-guest-bridge = "vmbr0"
-guest-subnet = "192.168.20.0/24"
+gateway = "pve"
+guest-subnet = "192.168.200.0/24"
+```
+
+For a firewall VM, replace the `[network]` table in that file. This example
+keeps public IPv6 on the PVE host and reserves TCP 22 and 8006 for management.
+
+```toml
+[network]
+gateway = "firewall-vm"
+ipv6 = "host-only"
+
+[network.firewall]
+zone = "zone0"
+wan-vnet = "fw0wan"
+transit-subnet = "192.168.200.0/30"
+host-tcp-ports = [22, 8006]
+host-ping = true
 ```
 
 Use `pve-install-hetzner plan --answer-file fleet.toml` for a preview. To keep
@@ -177,12 +246,11 @@ It contains the reviewed settings and any credential references. Only
 pve-install-hetzner install --answer-file pve01.toml
 ```
 
-Set `schema-version = 2` at the top of a new answer file. The wizard and
-schema 2 use `wanbr01` for the public uplink and `vmbr0` for private guests
-by default. Files with `schema-version = 1` or no version keep the original
-public `vmbr0` and private `vmbr1`. To convert an existing file, load it with
-`plan --answer-file` and save the reviewed settings with `--save-answer-file`.
-The saved file uses schema 2 and records both bridge names explicitly.
+Use `schema-version = 3` for new files. Schema 2 keeps the public bridge
+`wanbr01` and private bridge `vmbr0`. Schema 1 and unversioned files keep public
+`vmbr0` and private `vmbr1`. These older schemas retain their `192.168.20.0/24`
+default and optional static `guest-ipv6` subnet. Saving reviewed legacy settings
+writes schema 2 with explicit bridge names.
 
 - **Host** (`[host]`) holds `fqdn`, `email` and `timezone`.
 - **Access** (`[access]`) takes either `ssh-public-key` or
@@ -193,13 +261,17 @@ The saved file uses schema 2 and records both bridge names explicitly.
   whole-disk paths. Prefer the stable names under `/dev/disk/by-id/`.
 - **Installation** (`[installation]`) holds `target-firmware`, `repository`
   and an optional local `iso` path.
-- **Network** (`[network]`) holds `uplink-name` for the physical NIC,
-  `uplink-bridge` and `guest-bridge` for the bridges, `guest-subnet` and
-  optional `guest-ipv6`. Choose distinct bridge names of up to ten ASCII
-  letters, digits or underscores, starting with a letter. In
-  `[network.nic-pins]`, map each additional port's quoted MAC address to its
-  installed name. The installer discovers the public addresses, gateways and
-  uplink MAC in rescue.
+- **Network** (`[network]`) sets `gateway`, `ipv6`, the physical `uplink-name`
+  (default `nic0`), `uplink-bridge` (default `hetzwan0`) and `guest-bridge`
+  (default `vmbr0` or `lan0`). Set `guest-subnet` for the flat network. Ordinary
+  bridge names allow up to ten ASCII letters, digits or underscores and must
+  start with a letter. Map additional ports by MAC in `[network.nic-pins]`.
+  Public addresses, gateways and the uplink MAC come from rescue.
+- **Firewall network** (`[network.firewall]`) sets the SDN resources and IPv4
+  management exceptions shown above. Pick distinct zone and VNet names of two to
+  eight ASCII letters or digits starting with a letter. With
+  `ipv6 = "host-and-guests"`, supply `routed-ipv6` as an array of public service
+  addresses or prefixes routed to this server. Exclude PVE's own address.
 
 For an unattended installation, set `root-password-hash-file` in the existing
 `[access]` table to the path of a file containing one Linux crypt hash, such
@@ -289,13 +361,26 @@ and initramfs directly from the selected disk.
 
 |      Setting      | Installed configuration |
 | ----------------- | ----------------------- |
-| Public uplink     | The physical NIC carrying the rescue IPv4 default route is pinned by MAC to `nic0`. The public bridge (`wanbr01` by default) carries the main IPv4 as a /32, a host route to the gateway and an optional global IPv6 address. Upstream DNS comes from rescue. |
+| Public uplink     | The physical NIC carrying the rescue IPv4 default route is pinned by MAC to `nic0`. The public bridge (`hetzwan0` by default) carries the main IPv4 as a /32, a host route to the gateway and an optional global IPv6 address. Upstream DNS comes from rescue. |
 | Web interface     | Set `access.web` to `public` (default), `ssh-tunnel` or `allowlist`. Public and allowlist modes listen on host addresses on TCP 8006. Tunnel mode listens on `127.0.0.1`. The SPICE proxy stays on loopback in all modes. |
 | Additional NICs   | In `[network.nic-pins]`, use one entry per spare physical port, such as `"02:00:00:00:00:02" = "nic1"`. Unmapped ports retain their normal names. Only the physical uplink joins the public bridge. |
-| Private guests    | Attach guests to the private bridge (`vmbr0` by default). The default subnet is `192.168.20.0/24`, with gateway `192.168.20.1` and outbound IPv4 masquerading. Configure guest addresses and DNS statically. Set `network.guest-subnet` for a different RFC 1918 network. |
-| Routed guest IPv6 | Set `network.guest-ipv6` to a subprefix of the server's routed allocation that excludes the host address. Assign guests addresses from that prefix and use its first host address as their gateway. Inbound IPv6 is routable. Configure guest firewall policy before exposing services. |
 | Package updates   | The default enables the signed `pve-no-subscription` repository. Set `repository = "enterprise"` in `[installation]` with a Proxmox subscription. Debian's installed sources are preserved. |
 | Storage using RPC | The installer masks `rpcbind.service` and `rpcbind.socket`. Unmask both units if your storage requires rpcbind. |
+
+|  `network.ipv6`   |        PVE host        | Workloads |
+| ----------------- | ---------------------- | --------- |
+| `off`             | IPv4 management        | IPv4 only on routed paths |
+| `host-only`       | Public IPv6 management | IPv6 forwarding blocked |
+| `host-and-guests` | Public IPv6 management | Flat network: SLAAC on the routed /64. Firewall gateway: service addresses and prefixes routed through the appliance. |
+
+The installer defaults to `host-only` when rescue has usable public IPv6, or
+`off` otherwise. Link-local IPv6 still works between guests on the same LAN.
+Each workload LAN using SLAAC needs its own routed /64.
+[Hetzner IPv6 routing](https://docs.hetzner.com/robot/dedicated-server/ip/additional-ip-adresses/)
+
+With the firewall gateway, `host-tcp-ports` applies to the host's public IPv4
+address. Retain TCP 22 for SSH and TCP 8006 for direct HTTPS over IPv4. IPv6
+management uses the host's own address.
 
 In allowlist mode, put at least one numeric IPv4 or IPv6 address or CIDR
 network in `access.web-allow-from`. Use the network address for each CIDR.
@@ -315,23 +400,24 @@ installation. Leave this command running and open <https://localhost:8006/>.
 ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
 ```
 
-When restoring VMs or containers, match each guest NIC to the bridge role
-shown in the installation plan. Attaching guests to the public bridge puts
-their MACs on the provider network and requires the corresponding Hetzner IP/MAC
-configuration. For host or guest filtering, use the Proxmox firewall. On a
-remotely managed node, allow your administration source to reach SSH before
-enabling a default drop policy.
+When restoring VMs or containers, match each guest NIC to the bridge role shown
+in the installation plan. Attaching guests to the public bridge puts their MACs
+on the provider network and requires the corresponding Hetzner IP/MAC
+configuration. For guest filtering on schema 3 nodes, use the Proxmox nftables
+backend selected at first boot. Its rules run alongside the installer's
+forwarding table. On a remotely managed node, allow your administration source
+to reach SSH before enabling a default drop policy.
 [Hetzner networking](https://docs.hetzner.com/robot/dedicated-server/network/net-config-debian-ubuntu/)
 · [Proxmox firewall](https://pve.proxmox.com/pve-docs/chapter-pve-firewall.html)
 
 ## Compatibility<a id="compatibility"></a>
 
-By default, the packaged installer downloads the Proxmox VE 9.3-1 ISO. The
-9.3-1 and 9.2-1 images have passed BIOS and UEFI boot tests. The installer
-also recognizes the 9.1-1 image by checksum. That image remains untested.
-It recognizes the 9.0-1 checksum and stops before preparing that ISO. The
-native installer gained the interface-name pinning feature this tool requires
-in 9.1-1.
+By default, the packaged installer downloads the Proxmox VE 9.3-1 ISO. The 9.3-1
+and 9.2-1 images have passed BIOS and UEFI boot tests. Both gateway designs have
+been tested on PVE 9.2 and 9.3. The installer also recognizes the 9.1-1 image by
+checksum. That image remains untested. It recognizes the 9.0-1 checksum and
+stops before preparing that ISO. The native installer gained the interface-name
+pinning feature this tool requires in 9.1-1.
 [Proxmox answer-file format changes](https://pve.proxmox.com/wiki/Automated_Installation#Answer_file_format_changes)
 
 To use local amd64 installation media, set `iso` to its path in
@@ -412,6 +498,12 @@ On a healthy installation, expect these results.
   `journalctl -b -u proxmox-first-boot-network-pre -u networking`. Compare the
   MAC address of the pinned uplink and the routes on the public bridge with
   the installation plan.
+- **The guest bridge has no router advertisements, or the firewall WAN gets no
+  lease.** Check `journalctl -b -u pve-install-hetzner-gateway`. First boot
+  installs `radvd` or `dnsmasq` when needed, so the node needs working DNS and
+  package repositories. After fixing the cause, run
+  `systemctl restart pve-install-hetzner-gateway`. Check `radvd` for the flat
+  network or `dnsmasq@zone0` for the firewall gateway.
 - **First boot reports a ZFS root-pool error.** The hook writes the network
   and access settings before it pins the pool GUID for future kernel updates.
   Inspect `journalctl -b -u proxmox-first-boot-network-pre`. Once you have
@@ -465,6 +557,50 @@ test a particular disk for one boot. After reboot, check `efibootmgr -v` again.
 On the tested Fujitsu, the firmware grouped the network entries together.
 `bootctl status` identifies the EFI partition that loaded systemd-boot.
 [Debian efibootmgr manual](https://manpages.debian.org/efibootmgr.8)
+
+## FAQ<a id="faq"></a>
+
+### How do I expose a VM to the internet?<a id="publish-service"></a>
+
+**PVE gateway.** Give the workload a stable address. For HTTPS over IPv4, point
+its DNS `A` record at the host's public address. On PVE, add a DNAT rule to
+`/etc/pve-install-hetzner/publish-ipv4.nft`, substituting your addresses and
+bridge name. The forwarding policy permits connections published this way.
+
+```nft
+iifname "hetzwan0" ip daddr 203.0.113.7 tcp dport 443 dnat ip to 192.168.200.10:443
+```
+
+For HTTPS over IPv6, enable `host-and-guests`, point the `AAAA` record at the
+guest's public address and allow TCP 443 to that address in
+`/etc/pve-install-hetzner/publish-ipv6.nft`.
+
+```nft
+iifname "hetzwan0" oifname "vmbr0" ip6 daddr 2001:db8:1::10 tcp dport 443 accept
+```
+
+Check and load the installer table on PVE. Allow the port in any upstream and
+guest firewall rules, then test from outside the server.
+
+```sh
+nft -c -f /etc/pve-install-hetzner/gateway.nft && nft -f /etc/pve-install-hetzner/gateway.nft
+```
+
+**Firewall gateway.** Point the `A` record at the host's public IPv4 address. On
+the appliance, forward TCP 443 to the workload, or run a reverse proxy that
+serves the application. For IPv6, point `AAAA` at a routed service address.
+Allow HTTPS to the guest that owns it, or assign it to the reverse proxy.
+
+### How do I add a workload subnet?<a id="workload-subnets"></a>
+
+Use the firewall gateway. For example, configure `192.168.201.1/24` on the
+appliance's `lan0` interface. To add `192.168.202.0/24`:
+
+1. In **Datacenter → SDN**, create VNet `lan1` in `zone0` and apply the change.
+2. Add a NIC on `lan1` to the firewall VM. Assign it `192.168.202.1/24` in the
+   appliance and configure DHCP and inter-LAN rules there.
+3. Attach workloads for the new subnet to `lan1`. PVE needs no address on either
+   workload LAN.
 
 ## Contributing<a id="contributing"></a>
 
