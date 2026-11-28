@@ -238,6 +238,8 @@ def test_permanent_mac_and_ipv6(
         ("wanbr01", "enp3s0", "rescue interface"),
         ("lan3", "lan2", "rescue interface"),
         ("123", "lan2", "invalid bridge name"),
+        ("_wan", "lan2", "invalid bridge name"),
+        ("wan_hetz001", "lan2", "invalid bridge name"),
         ("public;id", "lan2", "invalid bridge name"),
         ("wanbr01", "guestbridge", "invalid bridge name"),
         ("lo", "lan2", "reserved bridge name"),

@@ -138,10 +138,10 @@ def validate_interface_name(name: str) -> None:
 
 def validate_bridge_name(name: str) -> None:
     """Check the Proxmox VE bridge naming convention and reserved network names."""
-    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]{0,9}", name):
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,9}", name):
         raise ValueError(
-            f"invalid bridge name {name!r}: use 1 to 10 ASCII letters or digits, "
-            "starting with a letter"
+            f"invalid bridge name {name!r}: use 1 to 10 ASCII letters, digits or "
+            "underscores, starting with a letter"
         )
     # fwbr+ matches the firewall bridges in the guest conntrack rule below.
     if name in {"lo", "all", "default", "none"} or name.startswith("fwbr"):

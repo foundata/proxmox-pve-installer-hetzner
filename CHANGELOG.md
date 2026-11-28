@@ -14,7 +14,9 @@ and the project adheres to
 
 ## [Unreleased]
 
-- Nothing worth mentioning right now.
+### Fixed
+
+- Accept underscores in public and private bridge names, such as `wan_hetz01`.
 
 ## [2.1.0] - 2026-11-28
 

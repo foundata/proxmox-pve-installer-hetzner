@@ -183,7 +183,7 @@ class FirmwareCliTest(unittest.TestCase):
         self.cli(
             "plan",
             "schema-version = 2",
-            'network.guest-bridge = "lan42"',
+            'network.guest-bridge = "lan_42"',
             save_to=output,
         )
         self.build_network.assert_called_once_with(
@@ -192,12 +192,12 @@ class FirmwareCliTest(unittest.TestCase):
             "nic0",
             [],
             uplink_bridge="wanbr01",
-            guest_bridge="lan42",
+            guest_bridge="lan_42",
         )
         with output.open("rb") as saved:
             network = tomllib.load(saved)["network"]
         self.assertEqual(
-            (network["uplink-bridge"], network["guest-bridge"]), ("wanbr01", "lan42")
+            (network["uplink-bridge"], network["guest-bridge"]), ("wanbr01", "lan_42")
         )
 
     def test_rescue_and_target_matrix(self) -> None:

@@ -59,9 +59,9 @@ def test_guidance_edits_supplied_values_and_requires_disk_selection(
         "pin-nic",
         "02:00:00:00:00:03=nic1",
         "uplink-bridge",
-        "public0",
+        "wan_hetz01",
         "guest-bridge",
-        "lan0",
+        "lan_0",
         "",
         "",
         "1 1",
@@ -79,7 +79,7 @@ def test_guidance_edits_supplied_values_and_requires_disk_selection(
     assert args.layout == "zfs-mirror"
     assert args.timezone == "Europe/Berlin"
     assert args.pin_nic == ["02:00:00:00:00:03=nic1"]
-    assert (args.uplink_bridge, args.guest_bridge) == ("public0", "lan0")
+    assert (args.uplink_bridge, args.guest_bridge) == ("wan_hetz01", "lan_0")
     assert args.disk == [DISKS[1][0], DISKS[0][0]]
     preview = capsys.readouterr().err
     assert "SSD SN1 250 GB" in preview

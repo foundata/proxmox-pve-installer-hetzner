@@ -225,9 +225,10 @@ The saved file uses schema 2 and records both bridge names explicitly.
 - **Network** (`[network]`) holds `uplink-name` for the physical NIC,
   `uplink-bridge` and `guest-bridge` for the bridges, `guest-subnet` and
   optional `guest-ipv6`. Choose distinct bridge names of up to ten ASCII
-  letters or digits, starting with a letter. In `[network.nic-pins]`, map
-  each additional port's quoted MAC address to its installed name. The
-  installer discovers the public addresses, gateways and uplink MAC in rescue.
+  letters, digits or underscores, starting with a letter. In
+  `[network.nic-pins]`, map each additional port's quoted MAC address to its
+  installed name. The installer discovers the public addresses, gateways and
+  uplink MAC in rescue.
 
 For an unattended installation, set `root-password-hash-file` in the existing
 `[access]` table to the path of a file containing one Linux crypt hash, such
