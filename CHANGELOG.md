@@ -14,6 +14,10 @@ and the project adheres to
 
 ## [Unreleased]
 
+- Nothing worth mentioning right now.
+
+## [2.1.0] - 2026-11-28
+
 ### Added
 
 - Choose the public and private bridge names in the wizard or a schema 2
@@ -91,7 +95,8 @@ and the project adheres to
 
 - All functionality and files.
 
-[Unreleased]: https://github.com/foundata/proxmox-pve-installer-hetzner/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/foundata/proxmox-pve-installer-hetzner/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/foundata/proxmox-pve-installer-hetzner/releases/tag/v2.1.0
 [2.0.0]: https://github.com/foundata/proxmox-pve-installer-hetzner/releases/tag/v2.0.0
 [1.0.0]: https://github.com/foundata/proxmox-pve-installer-hetzner/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/foundata/proxmox-pve-installer-hetzner/tree/v0.1.0
