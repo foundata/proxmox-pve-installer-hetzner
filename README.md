@@ -64,21 +64,6 @@ a TOML answer file before installing. Storage defaults to a ZFS mirror.
 ## Installation<a id="installation"></a>
 
 The CLI runs as root in Hetzner's rescue system (Debian 13 (Trixie) or newer).
-Before rebooting, check that the server meets these requirements.
-
-- **Host and network.** Use an x86-64 server with KVM enabled, a physical
-  public uplink and a primary IPv4 address. Additional physical NICs can be
-  pinned by MAC address. Keep Secure Boot disabled so Robot rescue
-  remains available.
-- **Target disks.** Choose writable whole disks of at least 16 GiB that meet
-  the [layout requirements](#storage). Native 4K-sector disks require a UEFI
-  target. Mounted partitions, active swap or other block devices using a disk
-  prevent exclusive access in rescue.
-- **Workspace and memory.** For a download, the filesystem containing `/root`
-  needs three times the ISO size plus 1 GiB free. With an existing local ISO,
-  it needs twice the ISO size plus 1 GiB. Rescue needs 8 GiB of available RAM
-  for installation.
-
 Activate **Linux 64-bit** rescue in Hetzner Robot, reboot the server and connect
 with `ssh -t root@SERVER_IP`. Install the CLI in rescue using Debian's pipx.
 
@@ -88,11 +73,20 @@ PIPX_BIN_DIR=/usr/local/bin pipx install 'pve-install-hetzner'
 pve-install-hetzner --version
 ```
 
-If rescue already has uv, use
-`UV_TOOL_BIN_DIR=/usr/local/bin uv tool install 'pve-install-hetzner'`. The CLI
-requires Python 3.12 or later. The Debian 13 rescue image we tested included
-Python 3.13 and offered pipx through APT. For an unpublished build, see
+The CLI requires Python 3.12 or later. The Debian 13 rescue image we tested
+included Python 3.13 and offered pipx through APT. For an unpublished build, see
 [testing a local wheel](./DEVELOPMENT.md#wheel-tests).
+
+Please check that the server meets the requirements:
+
+- **Host and network.** Use an x86-64 server with KVM enabled, a physical
+  public uplink and a primary IPv4 address. Additional physical NICs can be
+  pinned by MAC address. Keep Secure Boot disabled so Robot rescue
+  remains available.
+- **Target disks.** Choose writable whole disks of at least 16 GiB that meet
+  the [layout requirements](#storage). Native 4K-sector disks require a UEFI
+  target. Mounted partitions, active swap or other block devices using a disk
+  prevent exclusive access in rescue.
 
 ## Usage<a id="usage"></a>
 
