@@ -172,7 +172,7 @@ Replace the example administration addresses with the public source addresses
 that the installed server will see from your network or VPN.
 
 ```toml
-schema-version = 1
+schema-version = 2
 
 [host]
 email = "ops@example.org"
@@ -187,6 +187,8 @@ web-allow-from = ["198.51.100.24", "2001:db8:1234::/48"]
 layout = "zfs-mirror"
 
 [network]
+uplink-bridge = "wanbr01"
+guest-bridge = "vmbr0"
 guest-subnet = "192.168.20.0/24"
 ```
 
@@ -210,8 +212,12 @@ It contains the reviewed settings and any credential references. Only
 pve-install-hetzner install --answer-file pve01.toml
 ```
 
-The TOML tables group these settings. Omit `schema-version` or set it to the
-integer `1` at the top of the file.
+Set `schema-version = 2` at the top of a new answer file. The wizard and
+schema 2 use `wanbr01` for the public uplink and `vmbr0` for private guests
+by default. Files with `schema-version = 1` or no version keep the original
+public `vmbr0` and private `vmbr1`. To convert an existing file, load it with
+`plan --answer-file` and save the reviewed settings with `--save-answer-file`.
+The saved file uses schema 2 and records both bridge names explicitly.
 
 - **Host** (`[host]`) holds `fqdn`, `email` and `timezone`.
 - **Access** (`[access]`) takes either `ssh-public-key` or
@@ -222,10 +228,12 @@ integer `1` at the top of the file.
   whole-disk paths. Prefer the stable names under `/dev/disk/by-id/`.
 - **Installation** (`[installation]`) holds `target-firmware`, `repository`
   and an optional local `iso` path.
-- **Network** (`[network]`) holds `uplink-name`, `guest-subnet` and optional
-  `guest-ipv6`. In `[network.nic-pins]`, map each additional port's quoted MAC
-  address to its installed name. The installer discovers the public addresses,
-  gateways and uplink MAC in rescue.
+- **Network** (`[network]`) holds `uplink-name` for the physical NIC,
+  `uplink-bridge` and `guest-bridge` for the bridges, `guest-subnet` and
+  optional `guest-ipv6`. Choose distinct bridge names of up to ten ASCII
+  letters or digits, starting with a letter. In `[network.nic-pins]`, map
+  each additional port's quoted MAC address to its installed name. The
+  installer discovers the public addresses, gateways and uplink MAC in rescue.
 
 For an unattended installation, set `root-password-hash-file` in the existing
 `[access]` table to the path of a file containing one Linux crypt hash, such
@@ -315,10 +323,10 @@ and initramfs directly from the selected disk.
 
 |      Setting      | Installed configuration |
 | ----------------- | ----------------------- |
-| Public uplink     | The physical NIC carrying the rescue IPv4 default route is pinned by MAC to `nic0`. Set `network.uplink-name` to choose its installed name. The host uses `vmbr0` with its main IPv4 as a /32, a host route to the gateway and an optional global IPv6 address. Upstream DNS comes from rescue. |
+| Public uplink     | The physical NIC carrying the rescue IPv4 default route is pinned by MAC to `nic0`. The public bridge (`wanbr01` by default) carries the main IPv4 as a /32, a host route to the gateway and an optional global IPv6 address. Upstream DNS comes from rescue. |
 | Web interface     | Set `access.web` to `public` (default), `ssh-tunnel` or `allowlist`. Public and allowlist modes listen on host addresses on TCP 8006. Tunnel mode listens on `127.0.0.1`. The SPICE proxy stays on loopback in all modes. |
-| Additional NICs   | In `[network.nic-pins]`, use one entry per spare physical port, such as `"02:00:00:00:00:02" = "nic1"`. Unmapped ports retain their normal names. Only the public uplink joins `vmbr0`. |
-| Private guests    | Attach guests to `vmbr1`. The default is `192.168.20.0/24`, with gateway `192.168.20.1` and outbound IPv4 masquerading. Configure guest addresses and DNS statically. Set `network.guest-subnet` for a different RFC 1918 network. |
+| Additional NICs   | In `[network.nic-pins]`, use one entry per spare physical port, such as `"02:00:00:00:00:02" = "nic1"`. Unmapped ports retain their normal names. Only the physical uplink joins the public bridge. |
+| Private guests    | Attach guests to the private bridge (`vmbr0` by default). The default subnet is `192.168.20.0/24`, with gateway `192.168.20.1` and outbound IPv4 masquerading. Configure guest addresses and DNS statically. Set `network.guest-subnet` for a different RFC 1918 network. |
 | Routed guest IPv6 | Set `network.guest-ipv6` to a subprefix of the server's routed allocation that excludes the host address. Assign guests addresses from that prefix and use its first host address as their gateway. Inbound IPv6 is routable. Configure guest firewall policy before exposing services. |
 | Package updates   | The default enables the signed `pve-no-subscription` repository. Set `repository = "enterprise"` in `[installation]` with a Proxmox subscription. Debian's installed sources are preserved. |
 | Storage using RPC | The installer masks `rpcbind.service` and `rpcbind.socket`. Unmask both units if your storage requires rpcbind. |
@@ -332,8 +340,9 @@ to the web UI and API are rejected before TLS. SSH stays reachable according
 to your existing host and Hetzner firewall rules. An SSH tunnel from a host
 with SSH access can still reach the loopback endpoint.
 
-Use `vmbr1` for ordinary guests. Attaching guests to `vmbr0` puts their MACs on
-the provider network and requires the corresponding Hetzner IP/MAC
+When restoring VMs or containers, match each guest NIC to the bridge role
+shown in the installation plan. Attaching guests to the public bridge puts
+their MACs on the provider network and requires the corresponding Hetzner IP/MAC
 configuration. For host or guest filtering, use the Proxmox firewall. On a
 remotely managed node, allow your administration source to reach SSH before
 enabling a default drop policy.
@@ -406,8 +415,8 @@ On a healthy installation, expect these results.
   Check the selection again before retrying.
 - **Proxmox booted, but SSH is unreachable.** From the Hetzner KVM console, run
   `journalctl -b -u proxmox-first-boot-network-pre -u networking`. Compare the
-  MAC address of the pinned uplink (`nic0` by default) and the routes on
-  `vmbr0` with the plan.
+  MAC address of the pinned uplink and the routes on the public bridge with
+  the installation plan.
 - **First boot reports a ZFS root-pool error.** The hook writes the network
   and access settings before it pins the pool GUID for future kernel updates.
   Inspect `journalctl -b -u proxmox-first-boot-network-pre`. Once you have

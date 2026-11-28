@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from importlib import resources
 from importlib.metadata import version
 from pathlib import Path
@@ -264,18 +265,25 @@ def check_memory() -> None:
         raise ValueError("QEMU needs 8 GiB of available rescue memory")
 
 
+def selected_network(args: argparse.Namespace) -> NetworkPlan:
+    """Build the network for both the operator's preview and the final recheck."""
+    return network_config(
+        args.guest_subnet,
+        args.guest_ipv6,
+        args.uplink_name,
+        args.pin_nic,
+        uplink_bridge=args.uplink_bridge,
+        guest_bridge=args.guest_bridge,
+    )
+
+
 def verify_selection(
     args: argparse.Namespace, disks: list[TargetDisk], network: NetworkPlan
 ) -> None:
     """Recheck ownership and identity at the last point before opening the targets."""
     if target_disks(args.disk) != disks:
         raise ValueError("disk inventory changed after preview")
-    if (
-        network_config(
-            args.guest_subnet, args.guest_ipv6, args.uplink_name, args.pin_nic
-        )
-        != network
-    ):
+    if selected_network(args) != network:
         raise ValueError(
             "physical NICs or public network configuration changed after preview"
         )
@@ -692,11 +700,6 @@ def main() -> None:
     os.umask(0o077)
     guided = interactive
 
-    def selected_network() -> NetworkPlan:
-        return network_config(
-            args.guest_subnet, args.guest_ipv6, args.uplink_name, args.pin_nic
-        )
-
     supplied_key = bool(args.ssh_key or args.ssh_public_key)
     if guided:
         terminal.welcome(preview=args.action == "plan")
@@ -706,12 +709,12 @@ def main() -> None:
         interactive=interactive,
         disk_inventory=disk_inventory,
         nic_inventory=nic_inventory,
-        validate_network=selected_network,
+        validate_network=partial(selected_network, args),
     )
     while True:
         key = read_public_key(args, announce=guided and supplied_key)
         supplied_key = False
-        network = selected_network()
+        network = selected_network(args)
         disks, target, files = review_plan(args, network, guided=guided, parser=p)
         if not guided:
             break
@@ -726,7 +729,7 @@ def main() -> None:
                 edit_settings(
                     args,
                     nic_inventory,
-                    selected_network,
+                    partial(selected_network, args),
                     disk_inventory,
                 )
                 try:

@@ -14,10 +14,18 @@ and the project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- Choose the public and private bridge names in the wizard or a schema 2
+  answer file with `network.uplink-bridge` and `network.guest-bridge`.
+
 ### Changed
 
 - Show asterisks when entering and confirming the root password in the wizard.
   On basic terminals, the prompts explain that input is hidden.
+- New installations default to `wanbr01` for the public uplink and `vmbr0` for
+  private guests. Schema 1 and unversioned answer files keep public `vmbr0`
+  and private `vmbr1` when reused.
 
 ## [2.0.0] - 2026-11-27
 

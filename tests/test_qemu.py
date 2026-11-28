@@ -55,6 +55,8 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installatio
         guest_subnet="10.0.1.0/24",
         guest_ipv6=None,
         uplink_name="nic0",
+        uplink_bridge="wanbr01",
+        guest_bridge="vmbr0",
         pin_nic=[],
     )
     disks = [
@@ -68,7 +70,14 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installatio
         ),
     ]
     network = NetworkPlan(
-        NetworkPort("eno1", "02:00:00:00:00:01", "nic0"), (), "192.0.2.1", "", "", ()
+        NetworkPort("eno1", "02:00:00:00:00:01", "nic0"),
+        (),
+        "wanbr01",
+        "vmbr0",
+        "192.0.2.1",
+        "",
+        "",
+        (),
     )
     events = Mock()
     vm = MagicMock()

@@ -65,6 +65,7 @@ class FirmwareCliTest(unittest.TestCase):
         network = Mock(address="192.0.2.1", interfaces="interfaces", sysctl="")
         network.preview.return_value = "nic0 on vmbr0"
         network.routing = ("Guest IPv4 via vmbr1",)
+        self.build_network = Mock(return_value=network)
         self.enterContext(
             patch.dict(
                 vars(installer),
@@ -92,7 +93,7 @@ class FirmwareCliTest(unittest.TestCase):
                         ),
                     ],
                     "read_public_key": Mock(return_value="ssh-ed25519 KEY"),
-                    "network_config": lambda *_: network,
+                    "network_config": self.build_network,
                     "password_hash": Mock(return_value="hash"),
                     "disk_health": Mock(return_value="unknown"),
                     "check_memory": Mock(),
@@ -164,6 +165,9 @@ class FirmwareCliTest(unittest.TestCase):
         self.assertIn(f"Saved the reviewed answers to {output}", result.splitlines())
         with output.open("rb") as saved:
             data = tomllib.load(saved)
+        self.assertEqual(data["schema-version"], 2)
+        self.assertEqual(data["network"]["uplink-bridge"], "vmbr0")
+        self.assertEqual(data["network"]["guest-bridge"], "vmbr1")
         self.assertEqual(data["host"]["timezone"], "Europe/Berlin")
         self.assertEqual(data["storage"]["disks"], ["/dev/a", "/dev/b"])
         self.assertEqual(
@@ -172,6 +176,29 @@ class FirmwareCliTest(unittest.TestCase):
         )
         self.assertIn('host.timezone = "UTC"', self.answer_path.read_text())
         self.install.assert_not_called()
+
+    def test_schema_two_partial_network_reaches_preview_and_saved_answers(self) -> None:
+        self.detect.return_value = ("bios", "unknown")
+        output = self.answer_path.with_name("reviewed.toml")
+        self.cli(
+            "plan",
+            "schema-version = 2",
+            'network.guest-bridge = "lan42"',
+            save_to=output,
+        )
+        self.build_network.assert_called_once_with(
+            "192.168.20.0/24",
+            None,
+            "nic0",
+            [],
+            uplink_bridge="wanbr01",
+            guest_bridge="lan42",
+        )
+        with output.open("rb") as saved:
+            network = tomllib.load(saved)["network"]
+        self.assertEqual(
+            (network["uplink-bridge"], network["guest-bridge"]), ("wanbr01", "lan42")
+        )
 
     def test_rescue_and_target_matrix(self) -> None:
         labels = {"bios": "Legacy BIOS", "uefi": "UEFI"}

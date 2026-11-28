@@ -28,6 +28,8 @@ FIELDS = {
     "installation.repository": "repository",
     "installation.iso": "iso",
     "network.uplink-name": "uplink_name",
+    "network.uplink-bridge": "uplink_bridge",
+    "network.guest-bridge": "guest_bridge",
     "network.guest-subnet": "guest_subnet",
     "network.guest-ipv6": "guest_ipv6",
     "network.nic-pins": "pin_nic",
@@ -81,8 +83,13 @@ def load_answers(args: argparse.Namespace) -> None:
         except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise ValueError(f"{path}: invalid TOML: {exc}") from exc
     version = answers.pop("schema-version", 1)
-    if type(version) is not int or version != 1:
-        raise ValueError(f"{path}: unsupported schema-version (expected integer 1)")
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError(
+            f"{path}: unsupported schema-version (expected integer 1 or 2)"
+        )
+    if version == 1:
+        args.uplink_bridge = "vmbr0"
+        args.guest_bridge = "vmbr1"
     directory = path.absolute().parent
     for table, items in answers.items():
         if not any(field.startswith(table + ".") for field in FIELDS):
@@ -93,6 +100,11 @@ def load_answers(args: argparse.Namespace) -> None:
             name = f"{table}.{key}"
             if name not in FIELDS:
                 raise ValueError(f"{path}: unknown answer {name!r}")
+            if version == 1 and name in (
+                "network.uplink-bridge",
+                "network.guest-bridge",
+            ):
+                raise ValueError(f"{path}: {name} requires schema-version = 2")
             setattr(args, FIELDS[name], _value(name, value, directory))
     if args.ssh_key and args.ssh_public_key:
         raise ValueError(
@@ -143,7 +155,7 @@ def save_answers(args: argparse.Namespace, path: Path) -> None:
     """Atomically save the reviewed settings, including only credential references."""
     import tomli_w
 
-    document: dict[str, object] = {"schema-version": 1}
+    document: dict[str, object] = {"schema-version": 2}
     tables: dict[str, dict[str, object]] = {}
     for field, attr in FIELDS.items():
         value = getattr(args, attr)

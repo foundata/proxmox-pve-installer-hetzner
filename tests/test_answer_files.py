@@ -6,6 +6,7 @@
 import argparse
 import io
 import os
+import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,7 +38,7 @@ def test_file_paths_follow_answer_location(tmp_path: Path) -> None:
     "content",
     [
         "schema-version = true",
-        "schema-version = 2",
+        "schema-version = 3",
         "[unknown]",
         "[host]\nmail = 'operator@example.org'",
         "[host]\nemail = 4",
@@ -75,6 +76,10 @@ disks = ["/dev/disk/by-id/second", "/dev/disk/by-id/first"]
     save_answers(args, target)
     assert source.read_text() == config
     assert target.stat().st_mode & 0o777 == 0o600
+    saved = tomllib.loads(target.read_text())
+    assert saved["schema-version"] == 2
+    assert saved["network"]["uplink-bridge"] == "vmbr0"
+    assert saved["network"]["guest-bridge"] == "vmbr1"
     result = argparse.Namespace(answer_file=target)
     load_answers(result)
     for attr in (
@@ -83,10 +88,33 @@ disks = ["/dev/disk/by-id/second", "/dev/disk/by-id/first"]
         "disk",
         "iso",
         "pin_nic",
+        "uplink_bridge",
+        "guest_bridge",
         "root_password_hash_file",
     ):
         assert getattr(result, attr) == getattr(args, attr)
     assert not args.root_password_hash_file.exists()
+
+
+@pytest.mark.parametrize("version", ["", "schema-version = 1\n"])
+def test_legacy_bridge_names(tmp_path: Path, version: str) -> None:
+    path = tmp_path / "legacy.toml"
+    args = read(path, version)
+    assert (args.uplink_bridge, args.guest_bridge) == ("vmbr0", "vmbr1")
+    with pytest.raises(ValueError, match="requires schema-version = 2"):
+        read(path, version + 'network.uplink-bridge = "public0"')
+
+
+def test_custom_bridges_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "server.toml"
+    args = read(
+        path,
+        'schema-version = 2\n[network]\nuplink-bridge="public0"\nguest-bridge="lan0"',
+    )
+    assert (args.uplink_bridge, args.guest_bridge) == ("public0", "lan0")
+    save_answers(args, path)
+    load_answers(args)
+    assert (args.uplink_bridge, args.guest_bridge) == ("public0", "lan0")
 
 
 def test_piped_password_reference_and_conflicts(tmp_path: Path) -> None:

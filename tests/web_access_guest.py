@@ -51,8 +51,7 @@ def probe(host: str, port: int, permitted: bool) -> None:
             conn.close()
 
 
-def check_web_clients(mode: str) -> None:
-    bridge = "vmbr1"
+def check_web_clients(mode: str, bridge: str) -> None:
     run("ip", "addr", "add", SERVER4 + "/24", "dev", bridge)
     run("ip", "-6", "addr", "add", SERVER6 + "/64", "dev", bridge, "nodad")
     run("ip", "-6", "addr", "add", "fd00:1::1/64", "dev", bridge, "nodad")
@@ -153,9 +152,9 @@ def check_web_clients(mode: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 2:
+    if len(sys.argv) == 3:
         try:
-            check_web_clients(sys.argv[1])
+            check_web_clients(sys.argv[1], sys.argv[2])
         finally:
             KEY.unlink(missing_ok=True)
     else:

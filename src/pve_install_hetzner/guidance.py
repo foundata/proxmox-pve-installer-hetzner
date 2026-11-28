@@ -15,9 +15,12 @@ from pathlib import Path
 from . import terminal
 from .answer_files import field_name
 from .hetzner_network import (
+    DEFAULT_GUEST_BRIDGE,
+    DEFAULT_UPLINK_BRIDGE,
     NetworkOptionError,
     guest_ipv4_network,
     parse_nic_pin,
+    validate_bridge_name,
     validate_interface_name,
 )
 from .storage import DEFAULT_LAYOUT, LAYOUTS, validate_disk_count
@@ -36,6 +39,8 @@ _OPTION_GROUPS = {
     "Storage and boot": ("disk", "layout", "target_firmware", "iso"),
     "Network": (
         "uplink_name",
+        "uplink_bridge",
+        "guest_bridge",
         "pin_nic",
         "guest_subnet",
         "guest_ipv6",
@@ -78,6 +83,8 @@ def _option(name: str, value: str) -> str | Path | list[str] | None:
         return validate_web_sources(value.split())
     elif name == "uplink_name":
         validate_interface_name(value)
+    elif name in ("uplink_bridge", "guest_bridge"):
+        validate_bridge_name(value)
     elif name == "guest_ipv6":
         if not value:
             return None
@@ -96,7 +103,9 @@ _LABELS = {
     "layout": "Storage layout",
     "target_firmware": "Disk boot mode",
     "iso": "Installation ISO",
-    "uplink_name": "Public uplink name",
+    "uplink_name": "Physical uplink name",
+    "uplink_bridge": "Public uplink bridge",
+    "guest_bridge": "Private guest bridge",
     "pin_nic": "Additional NIC pins",
     "guest_subnet": "Guest IPv4 subnet",
     "guest_ipv6": "Routed guest IPv6 prefix",
@@ -452,6 +461,8 @@ def complete_options(
         "target_firmware": "auto",
         "iso": None,
         "uplink_name": "nic0",
+        "uplink_bridge": DEFAULT_UPLINK_BRIDGE,
+        "guest_bridge": DEFAULT_GUEST_BRIDGE,
         "pin_nic": [],
         "guest_subnet": "192.168.20.0/24",
         "guest_ipv6": None,

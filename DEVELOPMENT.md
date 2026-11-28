@@ -145,9 +145,11 @@ Omit `--layout` to exercise every layout. Use `--work-dir` to select a
 filesystem with space for the disk images, `--disk-count` to vary the member
 count of one layout, or `--firmware uefi --sector-size 4096` for native 4K
 sectors. The matrix reverses NIC order on boot and checks the pinned names,
-bridges, route and mounted root filesystem. It verifies key-only root SSH,
-direct HTTPS from outside the VM and a loopback-only SPICE listener. Repeat with
-`--web-access ssh-tunnel` to check that HTTPS works on loopback and refuses
+bridges, route and mounted root filesystem. Use `--uplink-bridge` and
+`--guest-bridge` to test custom names. The matrix selects the bridges for a VM
+and checks guest IPv4 masquerading and IPv6 routing. It verifies key-only root
+SSH, direct HTTPS from outside the VM and a loopback-only SPICE listener. Repeat
+with `--web-access ssh-tunnel` to check that HTTPS works on loopback and refuses
 external connections. With `--web-access allowlist`, the guest exercises the web
 UI and API from allowed and denied IPv4 and IPv6 sources and tests an SSH tunnel
 from a denied web source. For ZFS, it runs `proxmox-boot-tool refresh` and

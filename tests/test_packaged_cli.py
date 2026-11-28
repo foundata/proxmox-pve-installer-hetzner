@@ -142,6 +142,8 @@ def test_identity_change_stops_before_disk_write() -> None:
         guest_subnet="192.168.20.0/24",
         guest_ipv6=None,
         uplink_name="nic0",
+        uplink_bridge="wanbr01",
+        guest_bridge="vmbr0",
         pin_nic=[],
     )
     original: list[TargetDisk] = []

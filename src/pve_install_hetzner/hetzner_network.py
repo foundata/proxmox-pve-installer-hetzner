@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 SYS_CLASS_NET = Path("/sys/class/net")
+DEFAULT_UPLINK_BRIDGE = "wanbr01"
+DEFAULT_GUEST_BRIDGE = "vmbr0"
 
 
 class Route(TypedDict):
@@ -59,6 +61,8 @@ class NetworkPlan:
 
     uplink: NetworkPort
     other_ports: tuple[NetworkPort, ...]
+    uplink_bridge: str
+    guest_bridge: str
     address: str
     interfaces: str
     sysctl: str
@@ -73,7 +77,7 @@ class NetworkPlan:
         """Display every physical port and the names selected for installation."""
         rows = ["Rescue interface | MAC address       | Installed name | Bridge"]
         for port in (self.uplink, *self.other_ports):
-            bridge = "vmbr0" if port == self.uplink else "none"
+            bridge = self.uplink_bridge if port == self.uplink else "none"
             rows.append(
                 f"{port.rescue_name:16} | {port.mac} | "
                 f"{port.installed_name or '(unpinned)':14} | {bridge}"
@@ -130,6 +134,18 @@ def validate_interface_name(name: str) -> None:
         raise ValueError(f"reserved installed interface name: {name!r}")
     if re.fullmatch(r"eth[0-9]+", name):
         raise ValueError(f"name {name!r} can race with kernel interface enumeration")
+
+
+def validate_bridge_name(name: str) -> None:
+    """Check the Proxmox VE bridge naming convention and reserved network names."""
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]{0,9}", name):
+        raise ValueError(
+            f"invalid bridge name {name!r}: use 1 to 10 ASCII letters or digits, "
+            "starting with a letter"
+        )
+    # fwbr+ matches the firewall bridges in the guest conntrack rule below.
+    if name in {"lo", "all", "default", "none"} or name.startswith("fwbr"):
+        raise ValueError(f"reserved bridge name: {name!r}")
 
 
 def normalize_mac(address: str) -> str:
@@ -194,7 +210,12 @@ def nic_inventory() -> str:
 
 
 def plan_ports(
-    links: list[Link], rescue_uplink: str, uplink_name: str, pin_nic: Sequence[str]
+    links: list[Link],
+    rescue_uplink: str,
+    uplink_name: str,
+    pin_nic: Sequence[str],
+    uplink_bridge: str,
+    guest_bridge: str,
 ) -> tuple[NetworkPort, tuple[NetworkPort, ...]]:
     """Match requested names to permanent physical MACs, including unused ports."""
     validate_interface_name(uplink_name)
@@ -225,6 +246,29 @@ def plan_ports(
                 f"duplicate installed interface name {target!r}", *options
             )
         pins[mac] = target
+
+    if uplink_bridge == guest_bridge:
+        raise NetworkOptionError(
+            "the public and private bridges need distinct names",
+            "uplink_bridge",
+            "guest_bridge",
+        )
+    for option, bridge in (
+        ("uplink_bridge", uplink_bridge),
+        ("guest_bridge", guest_bridge),
+    ):
+        validate_bridge_name(bridge)
+        if bridge in owners:
+            raise NetworkOptionError(
+                f"bridge name {bridge!r} belongs to rescue interface {owners[bridge]!r}",
+                option,
+            )
+        if bridge in pins.values():
+            raise NetworkOptionError(
+                f"bridge name {bridge!r} is also a pinned NIC name",
+                option,
+                "uplink_name" if bridge == uplink_name else "pin_nic",
+            )
 
     ports = {}
     for name, mac in sorted(physical.items()):
@@ -273,6 +317,9 @@ def network_config(
     guest_ipv6: str | None,
     uplink_name: str = "nic0",
     pin_nic: Sequence[str] = (),
+    *,
+    uplink_bridge: str = DEFAULT_UPLINK_BRIDGE,
+    guest_bridge: str = DEFAULT_GUEST_BRIDGE,
 ) -> NetworkPlan:
     """Render host and guest networking from the selected physical rescue NICs."""
     route = default_route("-4")
@@ -280,7 +327,9 @@ def network_config(
         raise ValueError("expected one -4 default route with a gateway")
     nic = route["dev"]
     links: list[Link] = json.loads(ip_output("address", "show"))
-    uplink, other_ports = plan_ports(links, nic, uplink_name, pin_nic)
+    uplink, other_ports = plan_ports(
+        links, nic, uplink_name, pin_nic, uplink_bridge, guest_bridge
+    )
     link = next(link for link in links if link["ifname"] == nic)
     # Keep the bridge's active MAC when rescue overrides the hardware address.
     mac = normalize_mac(link["address"])
@@ -308,17 +357,17 @@ iface lo inet loopback
 
 iface {uplink_name} inet manual
 
-auto vmbr0
-iface vmbr0 inet static
+auto {uplink_bridge}
+iface {uplink_bridge} inet static
     address {public.ip}/32
     hwaddress {mac}
     bridge-ports {uplink_name}
     bridge-stp off
     bridge-fd 0
-    post-up ip route replace {gateway}/32 dev vmbr0
-    post-up ip route replace default via {gateway} dev vmbr0
+    post-up ip route replace {gateway}/32 dev {uplink_bridge}
+    post-up ip route replace default via {gateway} dev {uplink_bridge}
 """
-    routing = [f"vmbr0  Management IPv4 {public.ip}/32 via {gateway}"]
+    routing = [f"{uplink_bridge}  Management IPv4 {public.ip}/32 via {gateway}"]
     v6route = default_route("-6")
     ipv6 = [
         ipaddress.IPv6Interface(f"{a['local']}/{a['prefixlen']}")
@@ -333,18 +382,18 @@ iface vmbr0 inet static
                 "expected one global IPv6 address and default route on the uplink"
             )
         gateway6 = ipaddress.IPv6Address(v6route["gateway"])
-        routing.append(f"vmbr0  Management IPv6 {ipv6[0]} via {gateway6}")
+        routing.append(f"{uplink_bridge}  Management IPv6 {ipv6[0]} via {gateway6}")
         interfaces += f"""
-iface vmbr0 inet6 static
+iface {uplink_bridge} inet6 static
     address {ipv6[0]}
     gateway {gateway6}
 """
 
-    nat = f"POSTROUTING -s {subnet} -o vmbr0 -j MASQUERADE"
+    nat = f"POSTROUTING -s {subnet} -o {uplink_bridge} -j MASQUERADE"
     zone = "PREROUTING -i fwbr+ -j CT --zone 1"
     interfaces += f"""
-auto vmbr1
-iface vmbr1 inet static
+auto {guest_bridge}
+iface {guest_bridge} inet static
     address {subnet[1]}/{subnet.prefixlen}
     bridge-ports none
     bridge-stp off
@@ -354,7 +403,9 @@ iface vmbr1 inet static
     post-up iptables-legacy -t raw -C {zone} || iptables-legacy -t raw -I {zone}
     post-down iptables-legacy -t raw -D {zone}
 """
-    routing.append(f"vmbr1  Guest IPv4 {subnet}, gateway {subnet[1]}, NAT via vmbr0")
+    routing.append(
+        f"{guest_bridge}  Guest IPv4 {subnet}, gateway {subnet[1]}, NAT via {uplink_bridge}"
+    )
     sysctl = "net.ipv4.ip_forward=1\n"
     if guest_ipv6:
         guest = ipaddress.IPv6Network(guest_ipv6)
@@ -368,15 +419,15 @@ iface vmbr1 inet static
                 "guest IPv6 prefix must be a separate subnet within the routed allocation",
                 "guest_ipv6",
             )
-        interfaces += (
-            f"\niface vmbr1 inet6 static\n    address {guest[1]}/{guest.prefixlen}\n"
-        )
-        routing.append(f"vmbr1  Routed guest IPv6 {guest}, gateway {guest[1]}")
+        interfaces += f"\niface {guest_bridge} inet6 static\n    address {guest[1]}/{guest.prefixlen}\n"
+        routing.append(f"{guest_bridge}  Routed guest IPv6 {guest}, gateway {guest[1]}")
         sysctl += "net.ipv6.conf.all.forwarding=1\n"
 
     return NetworkPlan(
         uplink,
         other_ports,
+        uplink_bridge,
+        guest_bridge,
         str(public.ip),
         interfaces + "\nsource /etc/network/interfaces.d/*\n",
         sysctl,

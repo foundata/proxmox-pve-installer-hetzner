@@ -40,7 +40,9 @@ WAN = "52:54:00:98:44:01"
 SPARE = "52:54:00:98:44:02"
 
 
-def virtual_network(work: Path, uplink_name: str) -> net.NetworkPlan:
+def virtual_network(
+    work: Path, uplink_name: str, uplink_bridge: str, guest_bridge: str
+) -> net.NetworkPlan:
     """Render the installed network for QEMU user-mode networking."""
     links = []
     for name, mac in (("enp1s0", WAN), ("enp2s0", SPARE)):
@@ -56,7 +58,13 @@ def virtual_network(work: Path, uplink_name: str) -> net.NetworkPlan:
                         "prefixlen": 24,
                         "family": "inet",
                         "scope": "global",
-                    }
+                    },
+                    {
+                        "local": "2001:db8:4::15",
+                        "prefixlen": 64,
+                        "family": "inet6",
+                        "scope": "global",
+                    },
                 ]
                 if mac == WAN
                 else [],
@@ -65,7 +73,7 @@ def virtual_network(work: Path, uplink_name: str) -> net.NetworkPlan:
     output = {
         ("address", "show"): links,
         ("-4", "route", "show", "default"): [{"dev": "enp1s0", "gateway": "10.0.2.2"}],
-        ("-6", "route", "show", "default"): [],
+        ("-6", "route", "show", "default"): [{"dev": "enp1s0", "gateway": "fe80::f00"}],
     }
     with (
         patch.object(net, "SYS_CLASS_NET", work),
@@ -74,7 +82,12 @@ def virtual_network(work: Path, uplink_name: str) -> net.NetworkPlan:
         ),
     ):
         return net.network_config(
-            "192.168.20.0/24", None, uplink_name, [f"{SPARE}=storage0"]
+            "192.168.20.0/24",
+            "2001:db8:4:0:1000::/80",
+            uplink_name,
+            [f"{SPARE}=storage0"],
+            uplink_bridge=uplink_bridge,
+            guest_bridge=guest_bridge,
         )
 
 
@@ -186,7 +199,7 @@ def cold_boot(
     firmware: str,
     key: Path,
     sector_size: int,
-    uplink_name: str,
+    network: net.NetworkPlan,
     web_access: str,
 ) -> None:
     """Boot only installed disks with fresh firmware and verify the system over SSH."""
@@ -279,17 +292,42 @@ def cold_boot(
             checks = f"""set -eu
 test "$(systemctl show -p Result --value proxmox-first-boot-network-pre.service)" = success
 test "$(cat /sys/block/vda/queue/logical_block_size)" = "{sector_size}"
-test "$(cat /sys/class/net/{uplink_name}/address)" = '{WAN}'
+test "$(cat /sys/class/net/{network.uplink.installed_name}/address)" = '{WAN}'
 test "$(cat /sys/class/net/storage0/address)" = '{SPARE}'
-test "$(basename "$(readlink /sys/class/net/{uplink_name}/master)")" = vmbr0
+test "$(basename "$(readlink /sys/class/net/{network.uplink.installed_name}/master)")" = {network.uplink_bridge}
 test ! -e /sys/class/net/storage0/master
 test -z "$(ip -o address show dev storage0 scope global)"
-ip -4 route show default | grep -Fq 'via 10.0.2.2 dev vmbr0'
-ip -4 -o address show dev vmbr1 | grep -Fq '192.168.20.1/24'
+ip -4 route show default | grep -Fq 'via 10.0.2.2 dev {network.uplink_bridge}'
+ip -4 -o address show dev {network.guest_bridge} | grep -Fq '192.168.20.1/24'
+ip -6 route show default | grep -Fq 'via fe80::f00 dev {network.uplink_bridge}'
 {"test -d" if firmware == "uefi" else "test ! -d"} /sys/firmware/efi
 test "$(findmnt -n -o FSTYPE /)" = '{"zfs" if layout.startswith("zfs-") else layout}'
 pveversion
 curl -kfsS --retry 20 --retry-connrefused --retry-delay 2 https://127.0.0.1:8006/ -o /dev/null
+pvesh get /nodes/$(hostname -s)/network --type any_bridge --output-format json |
+    python3 -c 'import json, sys; names = {{b["iface"] for b in json.load(sys.stdin)}}; assert set(sys.argv[1:]) <= names' {network.uplink_bridge} {network.guest_bridge}
+qm create 100 --net0 virtio,bridge={network.guest_bridge} --net1 virtio,bridge={network.uplink_bridge}
+qm destroy 100
+# Simulate a guest and upstream router at opposite ends of the installed network.
+for pair in 'upstream {network.uplink_bridge}' 'private {network.guest_bridge}'; do
+    set -- $pair
+    ip netns add "$1"
+    ip link add "v-$1" type veth peer name client netns "$1"
+    ip link set "v-$1" master "$2"
+    ip link set "v-$1" up
+    ip -n "$1" link set client up
+done
+ip -n upstream addr add 10.0.2.253/24 dev client
+ip route add 10.0.2.253/32 dev {network.uplink_bridge}
+ip -n private addr add 192.168.20.10/24 dev client
+ip -n private route add default via 192.168.20.1
+ip netns exec private ping -4 -c 2 -W 3 10.0.2.253
+ip -n upstream -6 addr add fe80::f00/64 dev client nodad
+ip -n upstream -6 addr add 2001:db8:5::1/128 dev client nodad
+ip -n upstream -6 route add 2001:db8:4:0:1000::/80 via 2001:db8:4::15 dev client onlink
+ip -n private -6 addr add 2001:db8:4:0:1000::10/80 dev client nodad
+ip -n private -6 route add default via 2001:db8:4:0:1000::1
+ip netns exec private ping -6 -c 2 -W 3 2001:db8:5::1
 set -- $SSH_CONNECTION
 effective=$(sshd -T -C "user=root,addr=$1,host=$1,laddr=$3,lport=$4")
 echo "$effective" | grep -Eq '^permitrootlogin (prohibit-password|without-password)$'
@@ -346,7 +384,7 @@ done
                     [
                         *ssh,
                         "cat >/run/pve-matrix-web.py && python3 /run/pve-matrix-web.py "
-                        + web_access,
+                        + f"{web_access} {network.guest_bridge}",
                     ],
                     input=Path(__file__).with_name("web_access_guest.py").read_bytes(),
                     check=True,
@@ -386,6 +424,8 @@ def run_case(
     parent: Path,
     sector_size: int,
     uplink_name: str,
+    uplink_bridge: str,
+    guest_bridge: str,
     web_access: str,
 ) -> None:
     """Exercise production media creation, installation, verification and disk boot."""
@@ -407,13 +447,15 @@ def run_case(
                 )
             return disks
 
-        network = virtual_network(work, uplink_name)
+        network = virtual_network(work, uplink_name, uplink_bridge, guest_bridge)
         args = argparse.Namespace(
             layout=layout,
             disk=list(map(str, paths)),
             guest_subnet="192.168.20.0/24",
-            guest_ipv6=None,
+            guest_ipv6="2001:db8:4:0:1000::/80",
             uplink_name=uplink_name,
+            uplink_bridge=uplink_bridge,
+            guest_bridge=guest_bridge,
             web_access=web_access,
             web_allow_from=["::/1", "::ffff:192.0.2.11"]
             if web_access == "allowlist"
@@ -462,9 +504,7 @@ def run_case(
 
         with patch.object(pve_boot, "output", image_output):
             pve_boot.verify_installation(layout, paths, firmware)
-        cold_boot(
-            work, paths, layout, firmware, key, sector_size, uplink_name, web_access
-        )
+        cold_boot(work, paths, layout, firmware, key, sector_size, network, web_access)
         print(
             f"PASS {layout} {firmware} ({count} disks, {sector_size}-byte sectors, {uplink_name}, {web_access})",
             flush=True,
@@ -485,6 +525,8 @@ def main() -> None:
         "--uplink-name", default="nic0", help="installed public interface name"
     )
     parser.add_argument("--web-access", choices=WEB_ACCESS, default="public")
+    parser.add_argument("--uplink-bridge", default=net.DEFAULT_UPLINK_BRIDGE)
+    parser.add_argument("--guest-bridge", default=net.DEFAULT_GUEST_BRIDGE)
     args = parser.parse_args()
     if args.sector_size == 4096 and "bios" in (args.firmware or []):
         parser.error("native 4K disks require UEFI")
@@ -506,6 +548,8 @@ def main() -> None:
                 args.work_dir,
                 args.sector_size,
                 args.uplink_name,
+                args.uplink_bridge,
+                args.guest_bridge,
                 args.web_access,
             )
 

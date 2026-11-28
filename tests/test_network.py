@@ -83,7 +83,8 @@ def test_default_network(
     assert "bridge-ports none\n" in plan.interfaces
     assert plan.mac == UPLINK
     assert plan.address == "203.0.113.7"
-    assert "via 203.0.113.1 dev vmbr0" in plan.interfaces
+    assert "via 203.0.113.1 dev wanbr01" in plan.interfaces
+    assert "iface vmbr0 inet static\n    address 192.168.20.1/24" in plan.interfaces
     assert "192.168.20.1/24" in plan.interfaces
     assert all(mac in plan.preview() for mac in (UPLINK, SPARE, OTHER))
     assert "dummy0" not in plan.preview()
@@ -210,11 +211,54 @@ def test_permanent_mac_and_ipv6(
         {"local": "2001:db8::2", "prefixlen": 64, "family": "inet6", "scope": "global"}
     )
     routes6.append({"dev": "enp1s0", "gateway": "fe80::1"})
-    plan = net.network_config(SUBNET, "2001:db8:0:0:1000::/80")
+    plan = net.network_config(
+        SUBNET, "2001:db8:0:0:1000::/80", uplink_bridge="pub42", guest_bridge="lan2"
+    )
     assert plan.mac == UPLINK
     assert f"hwaddress {changed}" in plan.interfaces
     assert "gateway fe80::1" in plan.interfaces
     assert "net.ipv6.conf.all.forwarding=1" in plan.sysctl
+    assert "iface pub42 inet6 static\n    address 2001:db8::2/64" in plan.interfaces
+    assert (
+        "iface lan2 inet6 static\n    address 2001:db8::1000:0:0:1/80"
+        in plan.interfaces
+    )
+    assert "dev pub42" in plan.interfaces
+    assert "-o pub42 -j MASQUERADE" in plan.interfaces
+    assert "pub42" in plan.preview() and "vmbr" not in plan.interfaces
+    assert any("lan2" in row and "NAT via pub42" in row for row in plan.routing)
+
+
+@pytest.mark.parametrize(
+    ("public", "private", "error"),
+    [
+        ("wanbr01", "wanbr01", "distinct names"),
+        ("nic0", "lan2", "pinned NIC"),
+        ("wanbr01", "storage0", "pinned NIC"),
+        ("wanbr01", "enp3s0", "rescue interface"),
+        ("lan3", "lan2", "rescue interface"),
+        ("123", "lan2", "invalid bridge name"),
+        ("public;id", "lan2", "invalid bridge name"),
+        ("wanbr01", "guestbridge", "invalid bridge name"),
+        ("lo", "lan2", "reserved bridge name"),
+        ("wanbr01", "fwbr100", "reserved bridge name"),
+    ],
+)
+def test_invalid_bridges(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+    public: str,
+    private: str,
+    error: str,
+) -> None:
+    with pytest.raises(ValueError, match=error):
+        net.network_config(
+            SUBNET,
+            None,
+            "nic0",
+            [f"{SPARE}=storage0"],
+            uplink_bridge=public,
+            guest_bridge=private,
+        )
 
 
 def test_rescue_preferred_route_and_address(
