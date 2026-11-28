@@ -31,6 +31,8 @@ a TOML answer file before installing. Storage defaults to a ZFS mirror.
 ## Table of contents<a id="toc"></a>
 
 - [Features](#features)
+- [Demo](#demo)
+  - [Screenshots](#demo-screenshots)
 - [Installation](#installation)
 - [Usage](#usage)
   - [From rescue to first login](#quick-start)
@@ -60,6 +62,23 @@ a TOML answer file before installing. Storage defaults to a ZFS mirror.
 - Choose BIOS or UEFI for the disks independently of how rescue booted. With
   ZFS, each disk's boot entries select the new pool by GUID, so another drive
   can hold a pool with the same name.
+
+## Demo<a id="demo"></a>
+
+### Screenshots<a id="demo-screenshots"></a>
+
+<!-- rumdl-disable MD033 -->
+<!-- HTML for consistent rendering across limited platform parsers -->
+[<img src="./assets/images/screenshots/pve-installer-hetzner-01-tool-install.png" alt="Screenshot: Installing the CLI with pipx in Hetzner rescue" height="128" />](./assets/images/screenshots/pve-installer-hetzner-01-tool-install.png)
+&#160;
+[<img src="./assets/images/screenshots/pve-installer-hetzner-02-wizard.png" alt="Screenshot: Entering the host details and root SSH public key in the wizard" height="128" />](./assets/images/screenshots/pve-installer-hetzner-02-wizard.png)
+&#160;
+[<img src="./assets/images/screenshots/pve-installer-hetzner-03-summary.png" alt="Screenshot: Reviewing the boot mode, disk health and network before installation" height="128" />](./assets/images/screenshots/pve-installer-hetzner-03-summary.png)
+&#160;
+[<img src="./assets/images/screenshots/pve-installer-hetzner-04-wizard-disk-selection.png" alt="Screenshot: Selecting the installation disks in mirror order" height="128" />](./assets/images/screenshots/pve-installer-hetzner-04-wizard-disk-selection.png)
+&#160;
+[<img src="./assets/images/screenshots/pve-installer-hetzner-05-webui-access.png" alt="Screenshot: Choosing direct HTTPS, an allowlist or an SSH tunnel for web access" height="128" />](./assets/images/screenshots/pve-installer-hetzner-05-webui-access.png)
+<!-- rumdl-enable MD033 -->
 
 ## Installation<a id="installation"></a>
 
