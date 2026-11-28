@@ -94,15 +94,48 @@ def pin_zfs_sources() -> None:
 
 def configure(files: dict[str, str], *, zfs: bool = True) -> None:
     """Apply the host access settings before any ZFS maintenance on first boot."""
+    forwarding = "/etc/sysctl.d/90-pve-guest-routing.conf"
+    managed = "/etc/pve-install-hetzner/gateway.nft" in files
     for filename, content in files.items():
-        write_file(Path(filename), content)
+        if managed and filename == forwarding:
+            # Forward only after successfully loading the matching packet filter.
+            filename = "/etc/pve-install-hetzner/forwarding.conf"
+        path = Path(filename)
+        if path.exists() and filename in {
+            "/etc/pve-install-hetzner/publish-ipv4.nft",
+            "/etc/pve-install-hetzner/publish-ipv6.nft",
+        }:
+            # These includes belong to the operator after their first creation.
+            continue
+        write_file(path, content)
+        if filename == "/etc/network/if-up.d/pve-install-hetzner-ipv6":
+            path.chmod(0o755)
 
-    # systemd-sysctl can run before the first-boot hook.
-    subprocess.run(
-        ["sysctl", "-p", "/etc/sysctl.d/90-pve-guest-routing.conf"],
-        check=True,
-        timeout=60,
-    )
+    if managed:
+        policy = "pve-install-hetzner-forwarding.service"
+        setup = "pve-install-hetzner-gateway.service"
+        subprocess.run(["systemctl", "daemon-reload"], check=True, timeout=60)
+        subprocess.run(["systemctl", "enable", policy, setup], check=True, timeout=60)
+        # The pre-network target may have run before this unit was installed.
+        # Queue post-network setup without waiting on our own boot transaction.
+        subprocess.run(
+            ["systemctl", "start", "--no-block", setup], check=True, timeout=60
+        )
+        if Path("/usr/sbin/nft").is_file():
+            for rulefile in ("forwarding-guard.nft", "gateway.nft"):
+                subprocess.run(
+                    ["nft", "-f", f"/etc/pve-install-hetzner/{rulefile}"],
+                    check=True,
+                    timeout=60,
+                )
+            subprocess.run(
+                ["sysctl", "-p", "/etc/pve-install-hetzner/forwarding.conf"],
+                check=True,
+                timeout=60,
+            )
+    else:
+        # systemd-sysctl can run before the first-boot hook.
+        subprocess.run(["sysctl", "-p", forwarding], check=True, timeout=60)
     # Masking also reloads systemd unit files, including the web access drop-in.
     subprocess.run(
         [
