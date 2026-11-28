@@ -106,6 +106,19 @@ To run a single suite, pass its path, for example
 [QEMU tests](./tests/test_qemu.py) cover erase confirmation, hardware changes at
 the prompt and timeout cleanup.
 
+On Linux, exercise both gateway designs in disposable network namespaces.
+Install iproute2, nftables, radvd, iputils, OpenSSL, curl and util-linux. Enable
+unprivileged user namespaces and run:
+
+```sh
+uv run --locked python tests/gateway_packets.py
+```
+
+For gateway changes, also boot a disposable PVE node. Test the management
+address after a second boot. For a firewall gateway, replace the appliance WAN
+NIC, check that the replacement receives the transit lease, then stop the
+appliance and verify that PVE management still works.
+
 ### Test a wheel<a id="wheel-tests"></a>
 
 For an unpublished build, collect the installer and its locked runtime wheels
