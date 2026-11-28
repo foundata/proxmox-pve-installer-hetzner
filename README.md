@@ -345,11 +345,12 @@ enabling a default drop policy.
 
 ## Compatibility<a id="compatibility"></a>
 
-By default, the packaged installer downloads the Proxmox VE 9.3-1 ISO. That
-image was tested in BIOS and UEFI modes. The installer also recognizes the
-9.1-1 and 9.2-1 images by checksum. Both remain untested. It recognizes the
-9.0-1 checksum and stops before preparing that ISO. The native installer
-gained the interface-name pinning feature this tool requires in 9.1-1.
+By default, the packaged installer downloads the Proxmox VE 9.3-1 ISO. The
+9.3-1 and 9.2-1 images have passed BIOS and UEFI boot tests. The installer
+also recognizes the 9.1-1 image by checksum. That image remains untested.
+It recognizes the 9.0-1 checksum and stops before preparing that ISO. The
+native installer gained the interface-name pinning feature this tool requires
+in 9.1-1.
 [Proxmox answer-file format changes](https://pve.proxmox.com/wiki/Automated_Installation#Answer_file_format_changes)
 
 To use local amd64 installation media, set `iso` to its path in
