@@ -46,6 +46,10 @@ a TOML answer file before installing. Storage defaults to a ZFS mirror.
   - [Post-boot checks](#post-boot)
   - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
+  - [How do I choose the private IPv4 subnets during installation?](#choose-subnets)
+  - [How do I change a private IPv4 subnet after installation?](#change-subnets)
+  - [How do I expose a VM to the internet?](#publish-service)
+  - [How do I add a workload subnet?](#workload-subnets)
 - [Contributing](#contributing)
 - [Licensing, copyright](#licensing-copyright)
   - [Trademarks](#trademarks)
@@ -574,6 +578,52 @@ On the tested Fujitsu, the firmware grouped the network entries together.
 [Debian efibootmgr manual](https://manpages.debian.org/efibootmgr.8)
 
 ## FAQ<a id="faq"></a>
+
+### How do I choose the private IPv4 subnets during installation?<a id="choose-subnets"></a>
+
+Choose the gateway design first. Under **Installation settings**, edit the
+field for that design, or set it in your [answer file](#automation).
+
+|            Network            |           Wizard field           |           Answer-file setting            | Default |
+| ----------------------------- | -------------------------------- | ---------------------------------------- | ------- |
+| PVE gateway: guest LAN        | **Guest IPv4 subnet**            | `guest-subnet` in `[network]`            | `192.168.200.0/24` |
+| Firewall gateway: WAN transit | **Firewall transit IPv4 subnet** | `transit-subnet` in `[network.firewall]` | `192.168.199.0/30` |
+
+Enter the network address with its prefix length. PVE takes the first usable
+address. The firewall transit needs a private /30, and the firewall WAN gets
+the second usable address by DHCP. Choose each workload LAN's subnet on the
+firewall VM when you configure it. Pick ranges that do not overlap each other
+or networks you reach over a VPN.
+
+### How do I change a private IPv4 subnet after installation?<a id="change-subnets"></a>
+
+An answer file applies at installation time. On a running server, change the
+network where its gateway lives.
+
+- **PVE gateway, guest LAN.** On PVE, change the guest bridge's IPv4 address
+  and prefix in `/etc/network/interfaces`. For example, use `192.168.210.1/24`
+  on `vmbr0` for the subnet `192.168.210.0/24`. For schema 3, replace the
+  old subnet in `/etc/pve-install-hetzner/gateway.nft` and update any guest
+  addresses in `publish-ipv4.nft`, then
+  [check and load the nftables rules](#publish-service).
+  On schema 1 or 2 installations, update the IPv4 NAT rules in
+  `/etc/network/interfaces`. Reload the interfaces with `ifreload -a` and
+  update guests' addresses and default gateways.
+- **Firewall gateway, workload LAN.** Change the LAN interface address, DHCP
+  range and any address-specific rules on the firewall VM. Renew guest leases
+  and update statically configured guests. The same PVE VNet (such as `lan0`)
+  still connects those VMs.
+- **Firewall gateway, WAN transit.** Schedule a brief outage for the firewall.
+  In **Datacenter → SDN**, remove the old WAN IP mapping in **IPAM** and
+  replace the subnet on `fw0wan` under **VNets**. For `192.168.198.0/30`,
+  set the gateway to `192.168.198.1` and both DHCP range endpoints to
+  `192.168.198.2`. Keep SDN's **SNAT** disabled. Apply the SDN changes and
+  map the firewall WAN MAC to the new lease in IPAM. In
+  `/etc/pve-install-hetzner/gateway.nft`, replace each occurrence of the old
+  WAN address with the new one. Check and load the rules, then renew
+  the appliance's WAN lease. Verify outbound access from a workload and test
+  any published service from outside.
+  [Proxmox IP address management](https://pve.proxmox.com/pve-docs/chapter-pvesdn.html#pvesdn_ipam_plugin_pveipam)
 
 ### How do I expose a VM to the internet?<a id="publish-service"></a>
 
