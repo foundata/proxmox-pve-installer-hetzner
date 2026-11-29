@@ -563,10 +563,13 @@ def install(
             terminal.tell("")
             terminal.heading("Erase the selected disks")
             terminal.tell(
-                f"All data on these disks will be overwritten. Type exactly:\n{phrase}"
+                "All data on these disks will be overwritten. Press Ctrl+C to cancel."
             )
-            if terminal.ask("Erase confirmation") != phrase:
-                raise ValueError("disk erasure cancelled")
+            while True:
+                terminal.tell(f"Type exactly:\n{phrase}")
+                if terminal.ask("Erase confirmation") == phrase:
+                    break
+                terminal.problem("The phrase did not match. Try again.")
         verify_selection(args, disks, network)
         with tempfile.NamedTemporaryFile(
             prefix="pve-console-", suffix=".log", dir="/root", delete=False

@@ -115,10 +115,32 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installatio
     return Installation(args, disks, network, events, vm, log, release)
 
 
-def test_wrong_erase_phrase_never_launches_guest(installation: Installation) -> None:
-    installation.events.prompt.return_value = "ERASE /dev/sda /dev/sdb"
-    with pytest.raises(ValueError, match="disk erasure cancelled"):
+def test_erase_prompt_retries_until_exact_match(
+    installation: Installation, capsys: pytest.CaptureFixture[str]
+) -> None:
+    phrase = "ERASE /dev/sdb /dev/sda"
+    replies = ["", "/dev/sdb /dev/sda", "ERASE /dev/sda /dev/sdb", phrase + " ", phrase]
+    installation.events.prompt.side_effect = replies
+    installation.run()
+    assert [call[0] for call in installation.events.method_calls] == [
+        *(["prompt"] * len(replies)),
+        "disks",
+        "network",
+        "launch",
+    ]
+    output = capsys.readouterr().err
+    assert output.count(f"Type exactly:\n{phrase}\n") == len(replies)
+    assert "Ctrl+C to cancel" in output
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, EOFError])
+def test_can_cancel_erase_prompt_after_typo(
+    installation: Installation, stop: type[BaseException]
+) -> None:
+    installation.events.prompt.side_effect = ["sdads", stop()]
+    with pytest.raises(stop):
         installation.run()
+    installation.events.disks.assert_not_called()
     installation.events.launch.assert_not_called()
 
 

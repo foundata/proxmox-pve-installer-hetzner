@@ -33,6 +33,11 @@ and the project adheres to
 - Answer files now require a top-level `schema-version`. Add
   `schema-version = 1` to previously unversioned files to keep their settings.
 
+### Fixed
+
+- A mistyped erase confirmation now repeats the prompt and keeps the reviewed
+  settings and prepared ISO. Press Ctrl+C to cancel.
+
 ## [2.1.1] - 2026-11-28
 
 ### Fixed
