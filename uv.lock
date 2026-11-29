@@ -342,7 +342,7 @@ requires-dist = [
 dev = [
     { name = "mypy", specifier = ">=1.13" },
     { name = "pytest", specifier = ">=9,<10" },
-    { name = "releasing", specifier = ">=7.2,<8" },
+    { name = "releasing", specifier = ">=7.3,<8" },
     { name = "ruff", specifier = ">=0.12.7" },
 ]
 
@@ -437,7 +437,7 @@ wheels = [
 
 [[package]]
 name = "releasing"
-version = "7.2.0"
+version = "7.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "markdown-it-py" },
@@ -445,9 +445,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/24/11/67fd8aca41dd23b98bee5e14a34d01fda3112ed349db5cb3943d5afc6b6b/releasing-7.2.0.tar.gz", hash = "sha256:4babfb2cb2b87a3fea6bba9b0d147be2d8884ad3e8e678da900376d1a9f4ed04", size = 105461, upload-time = "2026-11-26T19:03:27.424Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/86/e2/4be614e328be546697938c938d6b10f424b1e2260e01fcad7202428f4886/releasing-7.3.0.tar.gz", hash = "sha256:97997b05fb1b0f86de1fe9cbed90d6e2f959dbae3211e169f21cf641f7845d05", size = 107336, upload-time = "2026-11-29T02:27:35.538Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7c/3a/b52f41cee1065fbfc572069ec69b08858715763b03c89dc983bd403561e5/releasing-7.2.0-py3-none-any.whl", hash = "sha256:f1e337ac424379918b9a51e568b54f73ac8dda6cf874878d3443c1d453cc0a65", size = 115420, upload-time = "2026-11-26T19:03:25.548Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/0e/eec82489b57c8d3e1051bc8afa274cc33eb2fde525e13f855712bcfd5bbe/releasing-7.3.0-py3-none-any.whl", hash = "sha256:284b22191761654fb375c1d2ff7610e5d75b9397b4dc2f84f35b5d72bccc264d", size = 117342, upload-time = "2026-11-29T02:27:33.962Z" },
 ]
 
 [[package]]
