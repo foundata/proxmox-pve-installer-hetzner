@@ -28,6 +28,8 @@ and the project adheres to
 
 ### Changed
 
+- The install review now selects **Continue installation** by default. Erase
+  confirmation is the final prompt, before the ISO download and preparation.
 - New installs use `hetzwan0` for the uplink bridge and `192.168.200.0/24` for
   flat guest networks. Schemas 1 and 2 retain their network defaults.
 - Answer files now require a top-level `schema-version`. Add
@@ -36,7 +38,7 @@ and the project adheres to
 ### Fixed
 
 - A mistyped erase confirmation now repeats the prompt and keeps the reviewed
-  settings and prepared ISO. Press Ctrl+C to cancel.
+  settings. Press Ctrl+C to cancel.
 
 ## [2.1.1] - 2026-11-28
 

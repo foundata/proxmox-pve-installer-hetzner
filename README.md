@@ -143,8 +143,10 @@ Please check that the server meets the requirements:
    order, their serial numbers, the boot mode and the management address. Supply
    your workstation's public SSH key for root access to the installed host.
 
-3. Set the root password and type the displayed `ERASE` phrase.
-   **Confirming authorizes overwriting the selected disks.**
+3. Choose **Continue installation**, set the root password and type the
+   displayed `ERASE` phrase. **This authorizes overwriting the selected disks.**
+   The installer then downloads the ISO if needed, verifies it and installs
+   Proxmox VE.
 
 4. When installation succeeds, run `systemctl reboot`. Open the URL printed by
    the installer and sign in as `root@pam` with the password you set. See

@@ -103,6 +103,7 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installatio
     release = media.Release(
         "9.2-1", hashlib.sha256(iso.read_bytes()).hexdigest(), iso.stat().st_size
     )
+    monkeypatch.setattr(cli, "ensure_rescue_tools", Mock())
     monkeypatch.setattr(cli, "check_memory", Mock())
     monkeypatch.setattr(cli, "check_workspace", Mock())
     monkeypatch.setattr(cli, "OVMF_VARS", variables)
@@ -133,13 +134,22 @@ def test_erase_prompt_retries_until_exact_match(
     assert "Ctrl+C to cancel" in output
 
 
+@pytest.mark.parametrize("download", [True, False])
 @pytest.mark.parametrize("stop", [KeyboardInterrupt, EOFError])
 def test_can_cancel_erase_prompt_after_typo(
-    installation: Installation, stop: type[BaseException]
+    installation: Installation, stop: type[BaseException], download: bool
 ) -> None:
     installation.events.prompt.side_effect = ["sdads", stop()]
-    with pytest.raises(stop):
+    if download:
+        installation.args.iso = None
+    with (
+        patch.object(cli, "ensure_rescue_tools") as prepare_tools,
+        patch.object(subprocess, "run") as prepare_media,
+        pytest.raises(stop),
+    ):
         installation.run()
+    prepare_tools.assert_not_called()
+    prepare_media.assert_not_called()
     installation.events.disks.assert_not_called()
     installation.events.launch.assert_not_called()
 
@@ -156,6 +166,10 @@ def test_install_downloads_selected_iso_from_mirror(
 
     def run(command: list[str | Path], **kwargs: object) -> None:
         if command[0] == "curl":
+            if unattended:
+                installation.events.prompt.assert_not_called()
+            else:
+                installation.events.prompt.assert_called_once()
             assert command[-1] == f"{base}/{installation.release.filename}"
             assert command[command.index("-o") + 1] == destination
             assert kwargs["check"] is True
@@ -185,7 +199,8 @@ def test_mirror_failure_stops_before_erase(
                 installation.run()
         fetch.assert_called_once()
         assert fetch.call_args.args[0][-1] == f"{base}/{installation.release.filename}"
-    installation.events.prompt.assert_not_called()
+    installation.events.prompt.assert_called_once()
+    installation.events.disks.assert_not_called()
     installation.events.launch.assert_not_called()
 
 
@@ -200,10 +215,13 @@ def test_install_with_local_iso_ignores_mirror(
 
 
 @pytest.mark.parametrize("changed", ["disk", "network"])
-def test_change_at_confirmation_rejects_even_a_correct_phrase(
+def test_hardware_change_during_media_preparation_stops_install(
     installation: Installation, changed: str
 ) -> None:
-    def confirm(_prompt: str) -> str:
+    def prepare(command: list[str | Path], **kwargs: object) -> None:
+        if command[0] != "xorriso":
+            return
+        installation.events.prompt.assert_called_once()
         if changed == "disk":
             (path, node), second = installation.disks
             replaced = node.copy()
@@ -211,10 +229,11 @@ def test_change_at_confirmation_rejects_even_a_correct_phrase(
             installation.events.disks.return_value = [(path, replaced), second]
         else:
             installation.events.network.return_value = Mock()
-        return "ERASE /dev/sdb /dev/sda"
 
-    installation.events.prompt.side_effect = confirm
-    with pytest.raises(ValueError, match="changed after preview"):
+    with (
+        patch.object(subprocess, "run", side_effect=prepare),
+        pytest.raises(ValueError, match="changed after preview"),
+    ):
         installation.run()
     installation.events.launch.assert_not_called()
 

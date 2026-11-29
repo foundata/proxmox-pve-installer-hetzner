@@ -107,7 +107,7 @@ class FirmwareCliTest(unittest.TestCase):
                     "missing_dependencies": Mock(return_value=[]),
                     "resolvers": Mock(return_value="nameserver 192.0.2.53\n"),
                     "detect_rescue_firmware": self.detect,
-                    "install": self.install,
+                    "_run_installer": self.install,
                     "verify_installation": self.pin,
                     "open": lambda path, *_, **_kwargs: (
                         directory / Path(path).name
@@ -319,7 +319,7 @@ class FirmwareCliTest(unittest.TestCase):
             "",
             "disks",
             "1,2",
-            "",
+            "cancel",
         ]
         with (
             patch.object(sys, "argv", ["pve-install-hetzner"]),
@@ -345,6 +345,7 @@ class FirmwareCliTest(unittest.TestCase):
             installer.main()
         transcript = out.getvalue()
         self.assertIn("Installation cancelled", transcript)
+        self.assertIn("? Fully qualified hostname (e.g. pve.example.com)", transcript)
         self.assertIn("/etc/network/interfaces\ninterfaces", transcript)
         self.assertIn("Timezone               Europe/Berlin", transcript)
         self.assertEqual(transcript.count("Installation plan"), 3)
@@ -386,7 +387,7 @@ class FirmwareCliTest(unittest.TestCase):
                         installer, "prepare_rescue", side_effect=installed
                     ) as prepare,
                     patch.object(sys.stdin, "isatty", return_value=guided),
-                    patch("builtins.input", side_effect=["finish"]),
+                    patch("builtins.input", side_effect=["", "ERASE /dev/a /dev/b"]),
                 ):
                     answers = (
                         ['access.root-password-hash-file = "root.hash"']

@@ -146,6 +146,7 @@ def _option(name: str, value: str) -> object:
     return value
 
 
+_HOSTNAME_EXAMPLE = "e.g. pve.example.com"
 _LABELS = {
     "fqdn": "Fully qualified hostname",
     "email": "Notification email",
@@ -487,6 +488,7 @@ def edit_settings(
         current = getattr(args, name)
         previous = _setting_text(name, current)
         hints = {
+            "fqdn": _HOSTNAME_EXAMPLE,
             "web_allow_from": "space-separated IP addresses or CIDRs",
             "pin_nic": "space-separated MAC=NAME mappings",
             "guest_subnet": "IPv4 CIDR, e.g. 10.20.0.0/24",
@@ -723,7 +725,7 @@ def complete_options(
     if args.schema_version == 3 and args.gateway is None:
         args.gateway = "pve"
     for field, label in (
-        ("fqdn", "Fully qualified hostname"),
+        ("fqdn", f"{_LABELS['fqdn']} ({_HOSTNAME_EXAMPLE})"),
         ("email", "Notification email"),
     ):
         if getattr(args, field):

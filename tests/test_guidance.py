@@ -625,6 +625,7 @@ def test_edit_file_identity_key_disks_and_credential_reference(
     assert args.ssh_key == public and args.ssh_public_key is None
     assert args.disk == [DISKS[1][0], DISKS[0][0]]
     menu = capsys.readouterr().err
+    assert "? Fully qualified hostname (e.g. pve.example.com)" in menu
     for first, second in (DISKS, DISKS[::-1]):
         assert (
             f"Installation disks (in order)\n  1: {first[0]}\n  2: {second[0]}\n"

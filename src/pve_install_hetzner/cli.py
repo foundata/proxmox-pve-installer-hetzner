@@ -462,7 +462,40 @@ def install(
     *,
     release: media.Release,
 ) -> None:
-    """Prepare the media, confirm the selected disks and run the installer under KVM."""
+    """Authorize the selected disks before preparing rescue tools or ISO media."""
+    if not args.unattended:
+        phrase = "ERASE " + " ".join(str(path) for path, _ in disks)
+        terminal.tell("")
+        terminal.heading("Erase the selected disks")
+        terminal.tell(
+            "Once the ISO is verified, installation will overwrite all data on the selected disks. "
+            "Press Ctrl+C to cancel."
+        )
+        while True:
+            terminal.tell(f"Type exactly:\n{phrase}")
+            if terminal.ask("Erase confirmation") == phrase:
+                break
+            terminal.problem("The phrase did not match. Try again.")
+    ensure_rescue_tools(
+        installation_tools(args.layout, target_firmware, download=args.iso is None)
+    )
+    _run_installer(
+        args, disks, network, files, key, hashed, target_firmware, release=release
+    )
+
+
+def _run_installer(
+    args: argparse.Namespace,
+    disks: list[TargetDisk],
+    network: NetworkPlan,
+    files: dict[str, str],
+    key: str,
+    hashed: str,
+    target_firmware: str,
+    *,
+    release: media.Release,
+) -> None:
+    """Verify and prepare the ISO, recheck the hardware and launch the installer."""
     with tempfile.TemporaryDirectory(dir="/root", prefix="pve-install-") as temp:
         work = Path(temp)
         iso: Path = args.iso or work / release.filename
@@ -558,18 +591,6 @@ def install(
             shutil.copyfile(OVMF_VARS, efi_variables)
         qemu = qemu_command(cdrom, disks, network, efi_variables)
         check_memory()
-        if not args.unattended:
-            phrase = "ERASE " + " ".join(str(path) for path, _ in disks)
-            terminal.tell("")
-            terminal.heading("Erase the selected disks")
-            terminal.tell(
-                "All data on these disks will be overwritten. Press Ctrl+C to cancel."
-            )
-            while True:
-                terminal.tell(f"Type exactly:\n{phrase}")
-                if terminal.ask("Erase confirmation") == phrase:
-                    break
-                terminal.problem("The phrase did not match. Try again.")
         verify_selection(args, disks, network)
         with tempfile.NamedTemporaryFile(
             prefix="pve-console-", suffix=".log", dir="/root", delete=False
@@ -643,20 +664,16 @@ def argument_parser() -> argparse.ArgumentParser:
 
 def review_action(action: str, network: NetworkPlan) -> str:
     preview = action == "plan"
-    rows = (
-        [terminal.Row("finish", "Finish preview")]
-        if preview
-        else [terminal.Row("cancel", "Cancel")]
-    )
-    rows.extend(
-        [
-            terminal.Row("details", "Show /etc/network/interfaces"),
-            terminal.Row("settings", "Edit settings"),
-            terminal.Row("disks", "Change disks"),
-        ]
-    )
+    rows = [
+        terminal.Row(
+            "finish", "Finish preview" if preview else "Continue installation"
+        ),
+        terminal.Row("details", "Show /etc/network/interfaces"),
+        terminal.Row("settings", "Edit settings"),
+        terminal.Row("disks", "Change disks"),
+    ]
     if not preview:
-        rows.append(terminal.Row("finish", "Continue installation"))
+        rows.append(terminal.Row("cancel", "Cancel"))
     while True:
         choice = terminal.choose("Review the plan", rows, rows[0].key)
         if choice != "details":
@@ -838,8 +855,8 @@ def main() -> None:
                 break
             action = "settings"
 
-    tools = installation_tools(args.layout, target, download=args.iso is None)
     if args.action == "plan":
+        tools = installation_tools(args.layout, target, download=args.iso is None)
         if missing := missing_dependencies(tools):
             print("Install will add missing tools to rescue: " + ", ".join(missing))
         print(
@@ -857,7 +874,6 @@ def main() -> None:
         if not args.root_password_hash_file:
             ensure_rescue_tools({"openssl": "openssl"})
         hashed = password_hash(args)
-        ensure_rescue_tools(tools)
         install(args, disks, network, files, key, hashed, target, release=release)
         terminal.phase("Checking installed boot files")
         verify_installation(args.layout, [path for path, _ in disks], target)
