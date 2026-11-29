@@ -135,7 +135,12 @@ def load_answers(args: argparse.Namespace) -> None:
             answers = tomllib.load(source)
         except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise ValueError(f"{path}: invalid TOML: {exc}") from exc
-    version = answers.pop("schema-version", 1)
+    if "schema-version" not in answers:
+        raise ValueError(
+            f"{path}: missing top-level schema-version "
+            "(use schema-version = 3 for new files or 1 for previously unversioned files)"
+        )
+    version = answers.pop("schema-version")
     if type(version) is not int or version not in (1, 2, 3):
         raise ValueError(
             f"{path}: unsupported schema-version (expected integer 1, 2 or 3)"

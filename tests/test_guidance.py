@@ -161,7 +161,6 @@ def test_complete_noninteractive_answers_need_no_questions_or_inventory() -> Non
 @pytest.mark.parametrize(
     ("version", "public", "private"),
     [
-        ("", "vmbr0", "vmbr1"),
         ("schema-version=1", "vmbr0", "vmbr1"),
         ("schema-version=2", "wanbr01", "vmbr0"),
     ],
@@ -561,6 +560,7 @@ def test_edit_file_identity_key_disks_and_credential_reference(
     public.write_text(KEY, encoding="utf-8")
     source = tmp_path / "answers.toml"
     source.write_text(
+        "schema-version = 1\n"
         'host.fqdn = "before.example.org"\nhost.email = "ops@example.org"\n'
         f'access.ssh-public-key = "{KEY}"\n'
         f'storage.disks = ["{DISKS[0][0]}", "{DISKS[1][0]}"]\n'

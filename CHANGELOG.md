@@ -26,7 +26,9 @@ and the project adheres to
 ### Changed
 
 - New installs use `hetzwan0` for the uplink bridge and `192.168.200.0/24` for
-  flat guest networks. Older answer files retain their network settings.
+  flat guest networks. Schemas 1 and 2 retain their network defaults.
+- Answer files now require a top-level `schema-version`. Add
+  `schema-version = 1` to previously unversioned files to keep their settings.
 
 ## [2.1.1] - 2026-11-28
 

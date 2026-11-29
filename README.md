@@ -222,6 +222,7 @@ Management remains reachable while the appliance is offline.
 ### Scripted installation<a id="automation"></a>
 
 Use a `pve-install-hetzner` answer file to share settings across servers.
+Put `schema-version = 3` before the first TOML table.
 Save this partial example as `fleet.toml` in rescue and put your workstation's
 public SSH key in `keys/admin.pub` beside it. Relative file paths resolve from
 the directory containing the TOML file.
@@ -284,12 +285,6 @@ It contains the reviewed settings and any credential references. Only
 ```sh
 pve-install-hetzner install --answer-file pve01.toml
 ```
-
-Use `schema-version = 3` for new files. Schema 2 keeps the public bridge
-`wanbr01` and private bridge `vmbr0`. Schema 1 and unversioned files keep public
-`vmbr0` and private `vmbr1`. These older schemas retain their `192.168.20.0/24`
-default and optional static `guest-ipv6` subnet. Saving reviewed legacy settings
-writes schema 2 with explicit bridge names.
 
 - **Host** (`[host]`) holds `fqdn`, `email` and `timezone`.
 - **Access** (`[access]`) takes either `ssh-public-key` or
@@ -461,10 +456,9 @@ or networks you reach over a VPN.
 
 On PVE, change the guest bridge address in `/etc/network/interfaces`. For
 example, set `vmbr0` to `192.168.210.1/24` and use that address as the guests'
-default gateway. For schema 3, update the subnet in
+default gateway. Update the subnet in
 `/etc/pve-install-hetzner/gateway.nft` and any guest addresses in
-`publish-ipv4.nft`, then [check and load the rules](#publish-pve). For
-earlier schemas, edit the NAT rules in `/etc/network/interfaces`. Apply the
+`publish-ipv4.nft`, then [check and load the rules](#publish-pve). Apply the
 bridge change with `ifreload -a` and update the guests' addresses and routes.
 
 #### With the firewall gateway (optional subnetting)<a id="subnets-firewall"></a>

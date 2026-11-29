@@ -27,7 +27,7 @@ def test_file_paths_follow_answer_location(tmp_path: Path) -> None:
     path = tmp_path / "fleet.toml"
     args = read(
         path,
-        '[access]\nssh-public-key-file="keys/admin.pub"\n[storage]\ndisks=["/dev/disk/by-id/test"]',
+        'schema-version = 3\n[access]\nssh-public-key-file="keys/admin.pub"\n[storage]\ndisks=["/dev/disk/by-id/test"]',
     )
     assert args.ssh_key == tmp_path / "keys/admin.pub"
     assert args.fqdn is None
@@ -39,12 +39,12 @@ def test_file_paths_follow_answer_location(tmp_path: Path) -> None:
     [
         "schema-version = true",
         "schema-version = 4",
-        "[unknown]",
-        "[host]\nmail = 'operator@example.org'",
-        "[host]\nemail = 4",
-        "storage.disks = '/dev/a'",
-        "storage.disks = []",
-        "storage.disks = ['/dev/a', true]",
+        "schema-version = 3\n[unknown]",
+        "schema-version = 3\n[host]\nmail = 'operator@example.org'",
+        "schema-version = 3\n[host]\nemail = 4",
+        "schema-version = 3\nstorage.disks = '/dev/a'",
+        "schema-version = 3\nstorage.disks = []",
+        "schema-version = 3\nstorage.disks = ['/dev/a', true]",
         "[access",
     ],
 )
@@ -53,9 +53,18 @@ def test_invalid_file_is_rejected(tmp_path: Path, content: str) -> None:
         read(tmp_path / "invalid.toml", content)
 
 
+@pytest.mark.parametrize(
+    "content", ["", 'host.timezone = "UTC"', "[host]\nschema-version = 3"]
+)
+def test_missing_top_level_schema_is_rejected(tmp_path: Path, content: str) -> None:
+    with pytest.raises(ValueError, match="missing top-level schema-version"):
+        read(tmp_path / "unversioned.toml", content)
+
+
 def test_save_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source = tmp_path / "machine.toml"
     config = """
+schema-version = 1
 [host]
 fqdn = "node.example.net"
 [access]
@@ -96,9 +105,9 @@ disks = ["/dev/disk/by-id/second", "/dev/disk/by-id/first"]
     assert not args.root_password_hash_file.exists()
 
 
-@pytest.mark.parametrize("version", ["", "schema-version = 1\n"])
-def test_legacy_bridge_names(tmp_path: Path, version: str) -> None:
+def test_legacy_bridge_names(tmp_path: Path) -> None:
     path = tmp_path / "legacy.toml"
+    version = "schema-version = 1\n"
     args = read(path, version)
     assert (args.uplink_bridge, args.guest_bridge) == ("vmbr0", "vmbr1")
     with pytest.raises(ValueError, match="requires schema-version = 2"):
@@ -163,9 +172,7 @@ def test_malformed_schema_three_options(tmp_path: Path, line: str) -> None:
         read(tmp_path / "wrong.toml", "schema-version = 3\n" + line)
 
 
-@pytest.mark.parametrize(
-    "version", ["", "schema-version = 1\n", "schema-version = 2\n"]
-)
+@pytest.mark.parametrize("version", ["schema-version = 1\n", "schema-version = 2\n"])
 @pytest.mark.parametrize(
     "field",
     [
@@ -183,14 +190,16 @@ def test_legacy_files_reject_new_fields(
 
 def test_piped_password_reference_and_conflicts(tmp_path: Path) -> None:
     target = tmp_path / "machine.toml"
-    args = read(target, 'access.root-password-file = "-"')
+    args = read(target, 'schema-version = 3\naccess.root-password-file = "-"')
     save_answers(args, target)
     assert 'root-password-file = "-"' in target.read_text()
     for fields in (
         ("ssh-public-key-file", "ssh-public-key"),
         ("root-password-file", "root-password-hash-file"),
     ):
-        source = "[access]\n" + "\n".join(f'{field} = "value"' for field in fields)
+        source = "schema-version = 3\n[access]\n" + "\n".join(
+            f'{field} = "value"' for field in fields
+        )
         with pytest.raises(ValueError, match="only one"):
             read(target, source)
 
@@ -199,7 +208,8 @@ def test_save_preserves_referenced_input_files(tmp_path: Path) -> None:
     secret = tmp_path / "root.hash"
     secret.write_text("untouched", encoding="utf-8")
     args = read(
-        tmp_path / "answers.toml", 'access.root-password-hash-file = "root.hash"'
+        tmp_path / "answers.toml",
+        'schema-version = 3\naccess.root-password-hash-file = "root.hash"',
     )
     with pytest.raises(ValueError, match="referenced input"):
         save_answers(args, secret)
@@ -226,7 +236,7 @@ def test_answer_location_on_separate_mount(filesystem: str, allowed: bool) -> No
 
 
 def test_reject_disk_before_opening_temporary_answer_file(tmp_path: Path) -> None:
-    args = read(tmp_path / "answers.toml", 'host.timezone = "UTC"')
+    args = read(tmp_path / "answers.toml", 'schema-version = 3\nhost.timezone = "UTC"')
     disk = tmp_path / "mounted-disk"
     disk.mkdir()
     alias = tmp_path / "disk-link"
@@ -244,7 +254,7 @@ def test_reject_disk_before_opening_temporary_answer_file(tmp_path: Path) -> Non
 
 
 def test_changed_parent_symlink_cannot_redirect_save(tmp_path: Path) -> None:
-    args = read(tmp_path / "answers.toml", 'host.timezone = "UTC"')
+    args = read(tmp_path / "answers.toml", 'schema-version = 3\nhost.timezone = "UTC"')
     rescue, disk = tmp_path / "rescue", tmp_path / "disk"
     rescue.mkdir()
     disk.mkdir()

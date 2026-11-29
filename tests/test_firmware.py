@@ -132,8 +132,10 @@ class FirmwareCliTest(unittest.TestCase):
         *answers: str,
         save_to: Path | None = None,
         unattended: bool = True,
+        schema_version: int = 1,
     ) -> str:
         lines = [
+            f"schema-version = {schema_version}",
             'host.fqdn = "pve.example.net"',
             'host.email = "ops@example.net"',
             'storage.disks = ["/dev/a", "/dev/b"]',
@@ -188,8 +190,8 @@ class FirmwareCliTest(unittest.TestCase):
         output = self.answer_path.with_name("reviewed.toml")
         self.cli(
             "plan",
-            "schema-version = 2",
             'network.guest-bridge = "lan_42"',
+            schema_version=2,
             save_to=output,
         )
         self.build_network.assert_called_once_with(

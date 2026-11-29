@@ -85,7 +85,7 @@ def test_key_file_and_inline_key(tmp_path: Path) -> None:
     config = tmp_path / "answers.toml"
 
     def key_from(content: str) -> str:
-        config.write_text(content, encoding="utf-8")
+        config.write_text("schema-version = 3\n" + content, encoding="utf-8")
         args = cli.argument_parser().parse_args(["plan", "--answer-file", str(config)])
         load_answers(args)
         return read_public_key(args)
