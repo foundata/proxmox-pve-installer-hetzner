@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from . import terminal
+from . import media, terminal
 from .answer_files import FIELDS, FIREWALL_FIELDS, field_name
 from .gateway import GatewaySettings, NetworkOptionError, validate_sdn_id
 from .hetzner_network import (
@@ -50,7 +50,7 @@ NETWORK_FIELDS = tuple(
 
 _OPTION_GROUPS = {
     "Node": ("fqdn", "email", "ssh_key", "credential"),
-    "Storage and boot": ("disk", "layout", "target_firmware", "iso"),
+    "Storage and boot": ("disk", "layout", "target_firmware", "pve_version", "iso"),
     "Network": (
         "gateway",
         "uplink_name",
@@ -89,6 +89,8 @@ def _option(name: str, value: str) -> object:
             zone.resolve().is_relative_to(zoneinfo) and zone.is_file()
         ):
             raise ValueError("use an installed IANA timezone")
+    elif name == "pve_version":
+        return media.validate_version(value)
     elif name == "iso":
         return Path(value) if value else None
     elif name == "pin_nic":
@@ -153,6 +155,7 @@ _LABELS = {
     "layout": "Storage layout",
     "target_firmware": "Disk boot mode",
     "iso": "Installation ISO",
+    "pve_version": "Proxmox VE version",
     "gateway": "Workload gateway",
     "ipv6": "IPv6 configuration",
     "zone": "SDN Simple Zone",
@@ -229,7 +232,13 @@ def _setting_label(args: argparse.Namespace, name: str) -> str:
         return label + "".join(
             f"\n  {i}: {path}" for i, path in enumerate(args.disk, 1)
         )
-    if name == "web_access":
+    if name == "pve_version":
+        value = args.pve_version
+        if value is None and args.iso:
+            value = "Detect from local ISO"
+        elif value in (None, "latest"):
+            value = f"Latest supported ({media.LATEST})"
+    elif name == "web_access":
         value = WEB_ACCESS[args.web_access]
     elif name == "gateway":
         value = GATEWAYS[args.gateway]
@@ -253,6 +262,36 @@ def _setting_label(args: argparse.Namespace, name: str) -> str:
         if isinstance(value, list):
             value = " ".join(map(str, value))
     return f"{label:24} {value or ('download' if name == 'iso' else 'none')}"
+
+
+def _choose_version(args: argparse.Namespace) -> str | None:
+    rows = [terminal.Row("latest", f"Latest supported ({media.LATEST})")]
+    rows.extend(terminal.Row(version, version) for version in media.SUPPORTED)
+    if args.iso:
+        rows.append(terminal.Row("detect", "Detect from local ISO"))
+    major = media.LATEST.split(".")[0]
+    rows.append(terminal.Row("newer", f"Enter a newer {major}.x build"))
+    previous: str | None = args.pve_version
+    current = previous or ("detect" if args.iso else "latest")
+    default = current if current in {row.key for row in rows} else "newer"
+    choice = terminal.choose("Proxmox VE version", rows, default, followup=True)
+    if choice != "newer":
+        return None if choice == "detect" else choice
+    while True:
+        value = terminal.ask(
+            "Exact newer PVE build (major.minor-revision, Enter to keep current)",
+            default=current if default == "newer" else "",
+            followup=True,
+        ).strip()
+        if not value:
+            return previous
+        try:
+            media.validate_version(value)
+            if value == "latest" or value in media.CATALOG:
+                raise ValueError(f"Enter a build newer than {media.LATEST}")
+            return value
+        except ValueError as exc:
+            terminal.problem(str(exc))
 
 
 def _edit_credential(args: argparse.Namespace) -> None:
@@ -306,7 +345,7 @@ def _visible(args: argparse.Namespace, name: str) -> bool:
         return args.gateway == "firewall-vm" and (
             name != "routed_ipv6" or args.ipv6 == "host-and-guests"
         )
-    if name in ("gateway", "ipv6"):
+    if name in ("gateway", "ipv6", "pve_version"):
         return bool(args.schema_version == 3)
     if name == "guest_ipv6":
         return bool(args.schema_version < 3)
@@ -433,6 +472,9 @@ def edit_settings(
             continue
         if name == "credential":
             _edit_credential(args)
+            continue
+        if name == "pve_version":
+            args.pve_version = _choose_version(args)
             continue
         if name == "timezone":
             args.timezone = _choose_timezone(args.timezone)

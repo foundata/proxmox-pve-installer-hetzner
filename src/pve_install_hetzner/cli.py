@@ -5,7 +5,6 @@
 
 import argparse
 import fcntl
-import hashlib
 import ipaddress
 import json
 import os
@@ -22,9 +21,8 @@ from importlib.metadata import version
 from pathlib import Path
 from time import monotonic
 from types import FrameType
-from urllib.parse import urlsplit
 
-from . import terminal
+from . import media, terminal
 from .answer_files import load_answers, save_answers
 from .disks import GIB, TargetDisk, disk_inventory, target_disks
 from .gateway import GatewaySettings, NetworkOptionError
@@ -43,16 +41,6 @@ from .pve_boot import detect_rescue_firmware, verify_installation
 from .storage import disk_setup, validate_disk_count, validate_layout
 from .web_access import native_web_allow_from, web_mode_sources
 
-DEFAULT_ISO = "proxmox-ve_9.3-1.iso"
-DEFAULT_ISO_BYTES = 1_808_074_752
-ISO_BASE_URL_ENV = "PVE_INSTALL_HETZNER_ISO_BASE_URL"
-# Stable amd64 media from enterprise.proxmox.com/iso and archive.proxmox.com/iso.
-ISO_BY_SHA256 = {
-    "228f948ae696f2448460443f4b619157cab78ee69802acc0d06761ebd4f51c3e": "proxmox-ve_9.0-1.iso",
-    "6d8f5afc78c0c66812d7272cde7c8b98be7eb54401ceb045400db05eb5ae6d22": "proxmox-ve_9.1-1.iso",
-    "4e88fe416df9b527624a175f24c9aa07c714d3332afb1ee3dbf3879573ef2c6c": "proxmox-ve_9.2-1.iso",
-    "cc4fc97b9ac3a5712ad5b665195753571923a18e11f5c2ebb113fdc29a50bd36": "proxmox-ve_9.3-1.iso",
-}
 FIRMWARE_NAMES = {"bios": "Legacy BIOS", "uefi": "UEFI"}
 OVMF_CODE = Path("/usr/share/OVMF/OVMF_CODE_4M.fd")
 OVMF_VARS = Path("/usr/share/OVMF/OVMF_VARS_4M.fd")
@@ -145,7 +133,7 @@ ordering = "before-network"
 
 def prepare_rescue(*packages: str, timeout: float = 1800) -> None:
     """Let a running package operation finish before cancelling preparation."""
-    script = resources.files("pve_install_hetzner").joinpath("prepare-rescue.sh")
+    package = resources.files("pve_install_hetzner")
     stop_reason: str | None = None
     waiting = False
 
@@ -162,9 +150,9 @@ def prepare_rescue(*packages: str, timeout: float = 1800) -> None:
         for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
             previous[sig] = signal.signal(sig, request_stop)
         with (
-            resources.as_file(script) as path,
+            resources.as_file(package) as directory,
             subprocess.Popen(
-                ["/bin/bash", path, *packages],
+                ["/bin/bash", directory / "prepare-rescue.sh", *packages],
                 stdin=subprocess.DEVNULL,
                 stdout=sys.stderr,
                 start_new_session=True,
@@ -379,43 +367,6 @@ def verify_selection(
         )
 
 
-def iso_download_url() -> str:
-    """Append the selected ISO filename to the operator's HTTPS mirror directory."""
-    base = os.environ.get(ISO_BASE_URL_ENV, "https://enterprise.proxmox.com/iso")
-    try:
-        url = urlsplit(base)
-        valid = (
-            url.scheme == "https"
-            and bool(url.hostname)
-            and url.port != 0
-            and url.username is None
-            and base.isprintable()
-            and not any(char in base for char in " ?#\\")
-        )
-    except ValueError:
-        valid = False
-    if not valid:
-        raise ValueError(
-            f"{ISO_BASE_URL_ENV} must be an HTTPS directory URL "
-            "with a hostname and no credentials, query or fragment"
-        )
-    return f"{base.rstrip('/')}/{DEFAULT_ISO}"
-
-
-def verify_media(iso: Path, *, downloaded: bool = False) -> str:
-    """Identify the actual ISO and check the capabilities needed by the answer file."""
-    with iso.open("rb") as source:
-        digest = hashlib.file_digest(source, "sha256").hexdigest()
-    media = ISO_BY_SHA256.get(digest)
-    if media is None or (downloaded and media != DEFAULT_ISO):
-        raise ValueError(f"unexpected SHA-256 for {iso.name}: {digest}")
-    if media == "proxmox-ve_9.0-1.iso":
-        raise ValueError(
-            f"{media} predates installer NIC pinning; use a recognized ISO from 9.1-1 or later"
-        )
-    return media
-
-
 def qemu_command(
     cdrom: Path,
     disks: list[TargetDisk],
@@ -508,13 +459,18 @@ def install(
     key: str,
     hashed: str,
     target_firmware: str,
+    *,
+    release: media.Release,
 ) -> None:
     """Prepare the media, confirm the selected disks and run the installer under KVM."""
     with tempfile.TemporaryDirectory(dir="/root", prefix="pve-install-") as temp:
         work = Path(temp)
-        iso: Path = args.iso or work / DEFAULT_ISO
+        iso: Path = args.iso or work / release.filename
         if args.iso is None:
-            url = iso_download_url()
+            url = media.download_url(release.filename)
+            free = shutil.disk_usage(work).free
+            check_workspace(free, release.size or 1, download=True)
+            limit = release.size or max(1, (free - GIB) // 3)
             terminal.phase(f"Downloading installation ISO from {url}")
             subprocess.run(
                 [
@@ -525,6 +481,8 @@ def install(
                     "=https",
                     "--proto-redir",
                     "=https",
+                    "--max-filesize",
+                    str(limit),
                     "--retry",
                     "3",
                     "-o",
@@ -536,8 +494,8 @@ def install(
                 timeout=1800,
             )
         terminal.phase("Checking installation ISO checksum")
-        verified_iso = verify_media(iso, downloaded=args.iso is None)
-        terminal.phase(f"Verified ISO checksum for {verified_iso}")
+        media.verify_digest(iso, media.file_digest(iso), release)
+        terminal.phase(f"Verified ISO checksum for {release.filename}")
         check_workspace(
             shutil.disk_usage(work).free, iso.stat().st_size, download=False
         )
@@ -710,7 +668,7 @@ def review_plan(
     *,
     guided: bool,
     parser: argparse.ArgumentParser,
-) -> tuple[list[TargetDisk], str, dict[str, str]]:
+) -> tuple[list[TargetDisk], str, dict[str, str], media.Release]:
     """Inspect the selected hardware and validate the exact plan being displayed."""
     disks = target_disks(args.disk)
     rescue, secure_boot = detect_rescue_firmware()
@@ -721,7 +679,11 @@ def review_plan(
     if guided:
         terminal.tell("")
         terminal.heading("Installation plan")
-    emit(f"{args.fqdn} | {args.iso or DEFAULT_ISO} | {args.layout} | {args.repository}")
+    selected = args.pve_version or "latest"
+    build = media.LATEST if selected == "latest" else selected
+    emit(
+        f"{args.fqdn} | {args.iso or f'proxmox-ve_{build}.iso'} | {args.layout} | {args.repository}"
+    )
     if guided:
         emit(f"Notification email     {args.email}")
         emit(f"Timezone               {args.timezone}")
@@ -779,22 +741,31 @@ def review_plan(
         validate_layout(args.layout, disks, target)
         files = planned_files(args, network)
         check_memory()
-        if args.iso is not None:
-            if not args.iso.is_file() or not os.access(args.iso, os.R_OK):
-                raise ValueError(f"unreadable local ISO: {args.iso}")
+        if selected != "latest" and selected not in media.CATALOG:
+            media.validate_version(selected)
+            ensure_rescue_tools({"curl": "curl", "sqv": "sqv"})
+        release = media.resolve(args.pve_version, args.iso)
+        if release.size is None:
             emit(
-                f"Local installation media: {verify_media(args.iso)} (SHA-256 verified)"
+                f"PVE {release.version}: published by Proxmox, untested with this installer"
             )
+        if args.iso is not None:
+            emit(f"Local installation media: {release.filename} (SHA-256 verified)")
+            size = args.iso.stat().st_size
         else:
-            emit(f"ISO download URL       {iso_download_url()}")
+            url = media.download_url(release.filename)
+            emit(f"ISO download URL       {url}")
+            size = release.size or media.remote_size(url) or 0
+            if not size:
+                emit(
+                    "ISO size is unknown. Install limits the download to the available rescue workspace."
+                )
         check_workspace(
-            shutil.disk_usage("/root").free,
-            args.iso.stat().st_size if args.iso else DEFAULT_ISO_BYTES,
-            download=args.iso is None,
+            shutil.disk_usage("/root").free, size, download=args.iso is None
         )
     except ValueError as exc:
         parser.exit(1, f"Installation blocked: {exc}\n")
-    return disks, target, files
+    return disks, target, files, release
 
 
 def main() -> None:
@@ -833,7 +804,9 @@ def main() -> None:
         key = read_public_key(args, announce=guided and supplied_key)
         supplied_key = False
         network = selected_network(args)
-        disks, target, files = review_plan(args, network, guided=guided, parser=p)
+        disks, target, files, release = review_plan(
+            args, network, guided=guided, parser=p
+        )
         if not guided:
             break
         action = review_action(args.action, network)
@@ -882,7 +855,7 @@ def main() -> None:
             ensure_rescue_tools({"openssl": "openssl"})
         hashed = password_hash(args)
         ensure_rescue_tools(tools)
-        install(args, disks, network, files, key, hashed, target)
+        install(args, disks, network, files, key, hashed, target, release=release)
         terminal.phase("Checking installed boot files")
         verify_installation(args.layout, [path for path, _ in disks], target)
     reboot = terminal.style("Reboot the server.", "1", stream=sys.stdout)

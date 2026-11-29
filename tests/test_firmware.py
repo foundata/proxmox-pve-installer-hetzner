@@ -15,6 +15,7 @@ from typing import override
 from unittest.mock import Mock, patch
 
 from pve_install_hetzner import cli as installer
+from pve_install_hetzner import media
 from pve_install_hetzner.pve_boot import (
     BIOS_PARTITION,
     ESP_PARTITION,
@@ -428,7 +429,7 @@ class FirmwareCliTest(unittest.TestCase):
         for guided in (True, False):
             with (
                 self.subTest(guided=guided),
-                patch.dict(os.environ, {installer.ISO_BASE_URL_ENV: base}),
+                patch.dict(os.environ, {media.ISO_BASE_URL_ENV: base}),
                 patch.object(sys.stdin, "isatty", return_value=guided),
                 patch("builtins.input", side_effect=["finish"]),
                 patch.object(
@@ -438,9 +439,39 @@ class FirmwareCliTest(unittest.TestCase):
             ):
                 output = self.cli("plan")
                 self.assertIn(
-                    f"{base}/{installer.DEFAULT_ISO}",
+                    f"{base}/{media.CATALOG[media.LATEST].filename}",
                     terminal.getvalue() if guided else output,
                 )
+        self.install.assert_not_called()
+
+    def test_plan_selects_exact_build_from_answer_file(self) -> None:
+        self.detect.return_value = ("bios", "unknown")
+        with patch.object(media, "fetch_metadata", side_effect=AssertionError):
+            output = self.cli(
+                "plan", 'installation.pve-version = "9.2-1"', schema_version=3
+            )
+        self.assertIn(media.download_url("proxmox-ve_9.2-1.iso"), output)
+        self.install.assert_not_called()
+
+    def test_unlisted_build_plan_fetches_only_metadata_and_size(self) -> None:
+        self.detect.return_value = ("bios", "unknown")
+        major, minor, revision = media.build_number(media.LATEST)
+        release = media.Release(f"{major}.{minor}-{revision + 1}", "a" * 64, None)
+        with (
+            patch.object(media, "published_release", return_value=release) as lookup,
+            patch.object(media, "remote_size", return_value=123456) as size,
+            patch.object(
+                subprocess, "run", side_effect=AssertionError("unexpected ISO download")
+            ),
+        ):
+            output = self.cli(
+                "plan",
+                f'installation.pve-version = "{release.version}"',
+                schema_version=3,
+            )
+        lookup.assert_called_once_with(release.version)
+        size.assert_called_once_with(media.download_url(release.filename))
+        self.assertIn("untested with this installer", output)
         self.install.assert_not_called()
 
     def test_plan_prefers_local_media_over_invalid_mirror(self) -> None:
@@ -448,13 +479,15 @@ class FirmwareCliTest(unittest.TestCase):
         iso = self.answer_path.with_name("local.iso")
         iso.touch()
         with (
-            patch.dict(os.environ, {installer.ISO_BASE_URL_ENV: "invalid"}),
+            patch.dict(os.environ, {media.ISO_BASE_URL_ENV: "invalid"}),
             patch.object(
-                installer, "verify_media", return_value=installer.DEFAULT_ISO
+                media,
+                "resolve",
+                return_value=media.CATALOG[media.LATEST],
             ) as verify,
         ):
             output = self.cli("plan", 'installation.iso = "local.iso"')
-        verify.assert_called_once_with(iso)
+        verify.assert_called_once_with(None, iso)
         self.assertIn("Local installation media", output)
         self.assertNotIn("ISO download URL", output)
 

@@ -146,7 +146,9 @@ host-ping = false
     assert args.schema_version == 3 and args.host_tcp_ports == ports
     assert args.host_ping is False and args.routed_ipv6 == ["2001:db8:100::101/128"]
     save_answers(args, path)
-    assert tomllib.loads(path.read_text()) == tomllib.loads(config)
+    expected = tomllib.loads(config)
+    expected["installation"] = {"pve-version": "latest"}
+    assert tomllib.loads(path.read_text()) == expected
     load_answers(args)
     assert args.zone == "zone2" and args.transit_subnet == "192.168.222.0/30"
 
@@ -179,6 +181,7 @@ def test_malformed_schema_three_options(tmp_path: Path, line: str) -> None:
         'network.gateway = "pve"',
         'network.ipv6 = "off"',
         "network.firewall.host-ping = true",
+        'installation.pve-version = "latest"',
     ],
 )
 def test_legacy_files_reject_new_fields(

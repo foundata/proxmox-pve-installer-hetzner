@@ -645,3 +645,37 @@ def test_editing_web_mode_collects_sources_and_clears_them_for_tunnel() -> None:
     with patch("builtins.input", side_effect=["web-access", "ssh-tunnel", ""]):
         guidance.edit_settings(args, None, None, lambda: DISKS)
     assert args.web_access == "ssh-tunnel" and args.web_allow_from == []
+
+
+@pytest.mark.parametrize("action", ["plan", "install"])
+@pytest.mark.parametrize(
+    "selection,expected",
+    [
+        (["latest"], "latest"),
+        (["9.2-1"], "9.2-1"),
+        (["newer", "10.0-1", "9.10-2"], "9.10-2"),
+    ],
+)
+def test_wizard_version_choice_survives_save(
+    action: str,
+    selection: list[str],
+    expected: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    args = settings(
+        action=action,
+        fqdn="pve.example.org",
+        email="ops@example.org",
+        ssh_public_key=KEY,
+        disk=[d[0] for d in DISKS],
+    )
+    guide(args, interactive=False)
+    with patch("builtins.input", side_effect=["pve-version", *selection, "continue"]):
+        guidance.edit_settings(args, None, None, lambda: DISKS)
+    menu = capsys.readouterr().err
+    assert "Latest supported" in menu and "9.0-1" not in menu
+    args.answer_file = tmp_path / "reviewed.toml"
+    save_answers(args, args.answer_file)
+    load_answers(args)
+    assert args.pve_version == expected

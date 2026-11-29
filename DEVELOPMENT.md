@@ -58,6 +58,7 @@ Tag `v1.0.0` identifies the final standalone `pve-install` script.
 | ------------------------------------------------------------------ | -------------- |
 | [cli.py](./src/pve_install_hetzner/cli.py)                         | Reviews the plan, confirms disk erasure and runs the ISO installer. |
 | [answer_files.py](./src/pve_install_hetzner/answer_files.py)       | Reads the TOML settings used to plan and install a node. |
+| [media.py](./src/pve_install_hetzner/media.py)                     | Holds the bundled ISO builds, SHA-256 checksums and byte sizes. Verifies newer builds against the signed upstream manifest. |
 | [web_access.py](./src/pve_install_hetzner/web_access.py)           | Validates web access modes and administration source networks. |
 | [guidance.py](./src/pve_install_hetzner/guidance.py)               | Collects terminal settings, reviews supplied answers and reads root credentials. |
 | [terminal.py](./src/pve_install_hetzner/terminal.py)               | Renders keyboard menus, numbered prompts and status messages. |
@@ -94,7 +95,8 @@ shfmt -i 2 -d scripts/*.sh src/pve_install_hetzner/prepare-rescue.sh
 
 ### Local tests<a id="local-tests"></a>
 
-Run the unit tests on the development host.
+Run the unit tests on the development host. Install `sqv` to include the
+signed ISO manifest tests. They use a local fixture and require no network.
 
 ```sh
 uv run --locked pytest

@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from pve_install_hetzner import cli
+from pve_install_hetzner import cli, media
 from pve_install_hetzner.answer_files import load_answers
 from pve_install_hetzner.disks import GIB, TargetDisk
 from pve_install_hetzner.guidance import read_public_key
@@ -113,15 +113,18 @@ def test_workspace_accounts_for_download() -> None:
 
 
 def test_iso_directory_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(cli.ISO_BASE_URL_ENV, raising=False)
+    monkeypatch.delenv(media.ISO_BASE_URL_ENV, raising=False)
     assert (
-        cli.iso_download_url()
-        == f"https://enterprise.proxmox.com/iso/{cli.DEFAULT_ISO}"
+        media.download_url("proxmox-ve_9.2-1.iso")
+        == "https://enterprise.proxmox.com/iso/proxmox-ve_9.2-1.iso"
     )
     for base in ("https://mirror.example.org", "https://[::1]:8443/cache/isos"):
         for suffix in ("", "/"):
-            monkeypatch.setenv(cli.ISO_BASE_URL_ENV, base + suffix)
-            assert cli.iso_download_url() == f"{base}/{cli.DEFAULT_ISO}"
+            monkeypatch.setenv(media.ISO_BASE_URL_ENV, base + suffix)
+            assert (
+                media.download_url("proxmox-ve_9.2-1.iso")
+                == f"{base}/proxmox-ve_9.2-1.iso"
+            )
 
 
 @pytest.mark.parametrize(
@@ -141,9 +144,9 @@ def test_iso_directory_url(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_invalid_iso_directory_is_reported(
     monkeypatch: pytest.MonkeyPatch, base: str
 ) -> None:
-    monkeypatch.setenv(cli.ISO_BASE_URL_ENV, base)
-    with pytest.raises(ValueError, match=cli.ISO_BASE_URL_ENV) as error:
-        cli.iso_download_url()
+    monkeypatch.setenv(media.ISO_BASE_URL_ENV, base)
+    with pytest.raises(ValueError, match=media.ISO_BASE_URL_ENV) as error:
+        media.download_url("proxmox-ve_9.2-1.iso")
     assert "secret" not in str(error.value)
 
 
@@ -152,18 +155,20 @@ def test_media_capabilities_follow_digest(
 ) -> None:
     import hashlib
 
-    media = tmp_path / "renamed.iso"
-    media.write_bytes(b"media fixture")
-    digest = hashlib.sha256(media.read_bytes()).hexdigest()
+    path = tmp_path / "renamed.iso"
+    path.write_bytes(b"media fixture")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
     with pytest.raises(ValueError, match="unexpected SHA-256"):
-        cli.verify_media(media)
-    monkeypatch.setitem(cli.ISO_BY_SHA256, digest, "proxmox-ve_9.0-1.iso")
-    with pytest.raises(ValueError, match="NIC pinning"):
-        cli.verify_media(media)
-    monkeypatch.setitem(cli.ISO_BY_SHA256, digest, "proxmox-ve_9.1-1.iso")
-    assert cli.verify_media(media) == "proxmox-ve_9.1-1.iso"
+        media.resolve(None, path)
+    with monkeypatch.context() as context:
+        context.setattr(media, "PRE_PINNING_SHA256", digest)
+        with pytest.raises(ValueError, match="NIC pinning"):
+            media.resolve(None, path)
+    release = media.Release("9.1-1", digest, path.stat().st_size)
+    monkeypatch.setitem(media.CATALOG, release.version, release)
+    assert media.resolve(None, path) == media.resolve("9.1-1", path) == release
     with pytest.raises(ValueError, match="unexpected SHA-256"):
-        cli.verify_media(media, downloaded=True)
+        media.resolve("latest", path)
 
 
 def test_unattended_authorization_is_explicit() -> None:

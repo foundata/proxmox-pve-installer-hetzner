@@ -26,7 +26,8 @@ if [[ " $* " == *" proxmox-auto-install-assistant "* ]]; then
   trap 'rm -f "$key"' EXIT
   curl --fail --silent --show-error --location --proto '=https' --connect-timeout 15 --max-time 120 \
     https://enterprise.proxmox.com/debian/proxmox-release-trixie.gpg -o "$key"
-  echo "1bcd2d5bab556076c9ea756a84fe2b7445b13f4ef6e97b2e412b68778377ba6d  $key" | sha256sum -c -
+  read -r expected <"$(dirname -- "$0")/trixie-key.sha256"
+  echo "$expected  $key" | sha256sum -c -
   install -Dm644 "$key" /etc/apt/keyrings/pve-rescue.gpg
   cat >/etc/apt/sources.list.d/pve-rescue.sources <<'EOF'
 Types: deb

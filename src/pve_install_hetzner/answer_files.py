@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from .media import validate_version
+
 # Public TOML names and the settings shared by the wizard and installer.
 FIELDS = {
     "host.fqdn": "fqdn",
@@ -26,6 +28,7 @@ FIELDS = {
     "storage.layout": "layout",
     "installation.target-firmware": "target_firmware",
     "installation.repository": "repository",
+    "installation.pve-version": "pve_version",
     "installation.iso": "iso",
     "network.uplink-name": "uplink_name",
     "network.uplink-bridge": "uplink_bridge",
@@ -90,6 +93,8 @@ def _value(name: str, value: object, directory: Path) -> object:
             return [str(directory / entry) for entry in entries]
         return entries
     text = _text(value, name)
+    if name == "installation.pve-version":
+        return validate_version(text)
     if name.endswith("-file") or name == "installation.iso":
         if text == "-" and name in (
             "access.root-password-file",
@@ -159,7 +164,11 @@ def load_answers(args: argparse.Namespace) -> None:
                 "network.guest-bridge",
             ):
                 raise ValueError(f"{path}: {name} requires schema-version = 2")
-            if version < 3 and name in ("network.gateway", "network.ipv6"):
+            if version < 3 and name in (
+                "installation.pve-version",
+                "network.gateway",
+                "network.ipv6",
+            ):
                 raise ValueError(f"{path}: {name} requires schema-version = 3")
             if version == 3 and name == "network.guest-ipv6":
                 raise ValueError(
@@ -219,6 +228,13 @@ def save_answers(args: argparse.Namespace, path: Path) -> None:
     tables: dict[str, dict[str, object]] = {}
     for field, attr in FIELDS.items():
         value = getattr(args, attr)
+        if (
+            attr == "pve_version"
+            and args.schema_version == 3
+            and args.iso is None
+            and value is None
+        ):
+            value = "latest"
         if value is None or (value == [] and attr != "host_tcp_ports"):
             continue
         table, key = field.rsplit(".", 1)

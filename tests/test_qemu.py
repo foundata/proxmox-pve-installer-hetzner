@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
-from pve_install_hetzner import cli
+from pve_install_hetzner import cli, media
 from pve_install_hetzner.disks import DiskNode, TargetDisk
 from pve_install_hetzner.hetzner_network import NetworkPlan, NetworkPort
 
@@ -30,10 +30,18 @@ class Installation:
     events: Mock
     vm: MagicMock
     log: Path
+    release: media.Release
 
     def run(self, firmware: str = "bios") -> None:
         cli.install(
-            self.args, self.disks, self.network, {}, "test-key", "test-hash", firmware
+            self.args,
+            self.disks,
+            self.network,
+            {},
+            "test-key",
+            "test-hash",
+            firmware,
+            release=self.release,
         )
 
 
@@ -92,8 +100,8 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installatio
     monkeypatch.setattr("builtins.input", events.prompt)
     monkeypatch.setattr(cli, "target_disks", events.disks)
     monkeypatch.setattr(cli, "network_config", events.network)
-    monkeypatch.setitem(
-        cli.ISO_BY_SHA256, hashlib.sha256(iso.read_bytes()).hexdigest(), cli.DEFAULT_ISO
+    release = media.Release(
+        "9.2-1", hashlib.sha256(iso.read_bytes()).hexdigest(), iso.stat().st_size
     )
     monkeypatch.setattr(cli, "check_memory", Mock())
     monkeypatch.setattr(cli, "check_workspace", Mock())
@@ -104,7 +112,7 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installatio
     monkeypatch.setattr(tempfile, "NamedTemporaryFile", lambda **_: log.open("rb"))
     monkeypatch.setattr(subprocess, "run", Mock())
     monkeypatch.setattr(subprocess, "Popen", events.launch)
-    return Installation(args, disks, network, events, vm, log)
+    return Installation(args, disks, network, events, vm, log, release)
 
 
 def test_wrong_erase_phrase_never_launches_guest(installation: Installation) -> None:
@@ -119,14 +127,14 @@ def test_install_downloads_selected_iso_from_mirror(
     installation: Installation, unattended: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     base = "https://mirror.example.org/pve"
-    monkeypatch.setenv(cli.ISO_BASE_URL_ENV, base)
+    monkeypatch.setenv(media.ISO_BASE_URL_ENV, base)
     installation.args.unattended = unattended
     installation.args.iso = None
-    destination = installation.log.parent / cli.DEFAULT_ISO
+    destination = installation.log.parent / installation.release.filename
 
     def run(command: list[str | Path], **kwargs: object) -> None:
         if command[0] == "curl":
-            assert command[-1] == f"{base}/{cli.DEFAULT_ISO}"
+            assert command[-1] == f"{base}/{installation.release.filename}"
             assert command[command.index("-o") + 1] == destination
             assert kwargs["check"] is True
             destination.write_bytes(b"selected ISO")
@@ -141,15 +149,10 @@ def test_mirror_failure_stops_before_erase(
     installation: Installation, monkeypatch: pytest.MonkeyPatch, unavailable: bool
 ) -> None:
     base = "https://mirror.example.org/iso"
-    monkeypatch.setenv(cli.ISO_BASE_URL_ENV, base)
+    monkeypatch.setenv(media.ISO_BASE_URL_ENV, base)
     installation.args.iso = None
-    destination = installation.log.parent / cli.DEFAULT_ISO
+    destination = installation.log.parent / installation.release.filename
     destination.write_bytes(b"another official ISO")
-    monkeypatch.setitem(
-        cli.ISO_BY_SHA256,
-        hashlib.sha256(destination.read_bytes()).hexdigest(),
-        "proxmox-ve_9.2-1.iso",
-    )
     with patch.object(subprocess, "run") as fetch:
         if unavailable:
             fetch.side_effect = subprocess.CalledProcessError(22, "curl")
@@ -159,7 +162,7 @@ def test_mirror_failure_stops_before_erase(
             with pytest.raises(ValueError, match="unexpected SHA-256"):
                 installation.run()
         fetch.assert_called_once()
-        assert fetch.call_args.args[0][-1] == f"{base}/{cli.DEFAULT_ISO}"
+        assert fetch.call_args.args[0][-1] == f"{base}/{installation.release.filename}"
     installation.events.prompt.assert_not_called()
     installation.events.launch.assert_not_called()
 
@@ -167,7 +170,7 @@ def test_mirror_failure_stops_before_erase(
 def test_install_with_local_iso_ignores_mirror(
     installation: Installation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(cli.ISO_BASE_URL_ENV, "invalid")
+    monkeypatch.setenv(media.ISO_BASE_URL_ENV, "invalid")
     with patch.object(subprocess, "run") as run:
         installation.run()
     assert all(call.args[0][0] != "curl" for call in run.call_args_list)

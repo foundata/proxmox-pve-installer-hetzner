@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from pve_install_hetzner import cli, pve_boot
+from pve_install_hetzner import cli, media, pve_boot
 from pve_install_hetzner import hetzner_network as net
 from pve_install_hetzner.disks import GIB, DiskNode, TargetDisk
 from pve_install_hetzner.guidance import WEB_ACCESS
@@ -493,7 +493,16 @@ def run_case(
             patch.object(cli, "target_disks", image_targets),
             patch.object(cli, "network_config", return_value=network),
         ):
-            cli.install(args, disks, network, files, public_key, hashed, firmware)
+            cli.install(
+                args,
+                disks,
+                network,
+                files,
+                public_key,
+                hashed,
+                firmware,
+                release=media.resolve(None, iso),
+            )
         # Unlike a block device, a regular raw file cannot report its sector size.
         native_output = pve_boot.output
 

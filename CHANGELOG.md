@@ -16,6 +16,9 @@ and the project adheres to
 
 ### Added
 
+- Choose a Proxmox VE build in the wizard or with `installation.pve-version`.
+  The default, `"latest"`, follows the newest bundled ISO. You can also select a
+  newer stable build in the same major series using Proxmox's signed checksums.
 - Choose a flat PVE gateway or a firewall VM gateway in the wizard and schema 3
   answer files. The firewall gateway includes a dedicated WAN lease and an
   isolated workload VNet.

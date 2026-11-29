@@ -38,6 +38,8 @@ def check_artifacts(directory: Path) -> None:
             "disks.py",
             "first_boot.py",
             "guidance.py",
+            "media.py",
+            "trixie-key.sha256",
             "gateway.py",
             "gateway_setup.py",
             "health.py",

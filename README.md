@@ -245,6 +245,9 @@ web-allow-from = ["198.51.100.24", "2001:db8:1234::/48"]
 [storage]
 layout = "zfs-mirror"
 
+[installation]
+pve-version = "latest"
+
 [network]
 gateway = "pve"
 guest-subnet = "192.168.200.0/24"
@@ -293,8 +296,10 @@ pve-install-hetzner install --answer-file pve01.toml
   `web-allow-from` for [web access](#network-repositories).
 - **Storage** (`[storage]`) takes a `layout` and an ordered `disks` array of
   whole-disk paths. Prefer the stable names under `/dev/disk/by-id/`.
-- **Installation** (`[installation]`) holds `target-firmware`, `repository`
-  and an optional local `iso` path.
+- **Installation** (`[installation]`) holds `pve-version`, `target-firmware`,
+  `repository` and an optional local `iso` path. Use `"latest"` to follow the
+  newest bundled ISO or an exact build such as `"9.2-1"` to pin a server.
+  Saving reviewed answers preserves that choice.
 - **Network** (`[network]`) sets `gateway`, `ipv6`, the physical `uplink-name`
   (default `nic0`), `uplink-bridge` (default `hetzwan0`) and `guest-bridge`
   (default `vmbr0` or `lan0`). Set `guest-subnet` for the flat network. Ordinary
@@ -427,8 +432,15 @@ ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_I
 
 ## Compatibility<a id="compatibility"></a>
 
-The installer accepts the Proxmox VE 9.1-1, 9.2-1 and 9.3-1 ISOs by checksum.
-The 9.0-1 ISO lacks the interface-name pinning required by the installer.
+Under **Storage and boot → Proxmox VE version**, choose a bundled ISO or keep
+**Latest supported** (the default). The bundled (and tested) builds are 9.3-1,
+9.2-1 and 9.1-1. The 9.0-1 ISO lacks the required interface-name pinning.
+
+For a newer stable 9.x ISO, choose **Enter a newer 9.x build** or set
+`installation.pve-version` to the exact build. The preview checks the filename
+against Proxmox's signed checksum list. These builds are untested with this
+installer but should work. A new PVE major version (10.X) requires a tool
+update.
 
 
 ## FAQ<a id="faq"></a>
@@ -536,8 +548,11 @@ pve-install-hetzner install --answer-file node.toml
 ```
 
 `plan` shows the resolved URL. `install` downloads the ISO and checks its
-SHA-256 before erasing disks. To use a local ISO instead, set `iso` in
-`[installation]` to its path. Both commands verify a local ISO by checksum.
+SHA-256 before erasing disks. A mirror supplies only the ISO. For unlisted
+builds, rescue also needs access to the official Proxmox server for the
+signed checksums. To use a local ISO, set `iso` in `[installation]` to its
+path. Omit `pve-version` to identify a bundled ISO by checksum, or set it to
+require a match. For an unlisted local ISO, supply the exact build.
 
 
 ## Troubleshooting<a id="troubleshooting"></a>
