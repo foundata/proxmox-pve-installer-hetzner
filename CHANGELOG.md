@@ -14,6 +14,10 @@ and the project adheres to
 
 ## [Unreleased]
 
+- Nothing worth mentioning right now.
+
+## [3.0.0] - 2026-11-29
+
 ### Added
 
 - Choose a Proxmox VE build in the wizard or with `installation.pve-version`.
@@ -125,7 +129,8 @@ and the project adheres to
 
 - All functionality and files.
 
-[Unreleased]: https://github.com/foundata/proxmox-pve-installer-hetzner/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/foundata/proxmox-pve-installer-hetzner/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/foundata/proxmox-pve-installer-hetzner/releases/tag/v3.0.0
 [2.1.1]: https://github.com/foundata/proxmox-pve-installer-hetzner/releases/tag/v2.1.1
 [2.1.0]: https://github.com/foundata/proxmox-pve-installer-hetzner/releases/tag/v2.1.0
 [2.0.0]: https://github.com/foundata/proxmox-pve-installer-hetzner/releases/tag/v2.0.0
