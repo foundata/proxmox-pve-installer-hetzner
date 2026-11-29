@@ -44,7 +44,7 @@ source-exclude = ["**/__pycache__", "**/*.pyc"]
 wheel-exclude = ["**/__pycache__", "**/*.pyc"]
 
 [dependency-groups]
-dev = ["mypy>=1.13", "pytest>=9,<10", "ruff>=0.12.7", "releasing>=7.3,<8"]
+dev = ["mypy>=1.13", "pytest>=9,<10", "ruff>=0.12.7", "releasing>=7.3.1,<8"]
 
 [tool.ruff]
 line-length = 88
