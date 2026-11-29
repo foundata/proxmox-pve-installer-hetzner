@@ -8,12 +8,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
 **Install a standalone Proxmox VE node on a Hetzner dedicated server directly
 from its Linux rescue system, using the original upstream ISOs.**
 
-Run
-[`pve-install-hetzner`](https://foundata.com/en/projects/proxmox-pve-installer-hetzner/)
-over SSH without using Hetzner's `installimage` or requesting a remote
-console from support. Follow the guided installation, or use `plan` to review
-a TOML answer file before installing. Storage defaults to a ZFS mirror.
-
 <!-- rumdl-disable MD033 -->
 <!-- HTML for consistent rendering across limited platform parsers -->
 <div align="center" id="project-readme-header">
@@ -28,6 +22,25 @@ a TOML answer file before installing. Storage defaults to a ZFS mirror.
 </div>
 <!-- rumdl-enable MD033 -->
 
+Run
+[`pve-install-hetzner`](https://foundata.com/en/projects/proxmox-pve-installer-hetzner/)
+over SSH. It turns your settings into a
+[Proxmox answer file](https://pve.proxmox.com/wiki/Automated_Installation)
+and boots the official installer in a temporary VM inside rescue. The VM writes
+directly to the physical disks you select. When you reboot, the server runs
+Proxmox VE from those disks and applies your network settings before networking
+starts.
+
+```mermaid
+flowchart TD
+    subgraph rescue["Hetzner Linux rescue system"]
+        cli["pve-install-hetzner"] -->|boots the installer ISO| vm["Temporary VM"]
+    end
+    vm -->|installs Proxmox VE on| disks[("Selected physical disks")]
+    disks -->|after a server reboot| host["Proxmox VE on the physical server"]
+```
+
+
 ## Table of contents<a id="toc"></a>
 
 - [Features](#features)
@@ -37,37 +50,41 @@ a TOML answer file before installing. Storage defaults to a ZFS mirror.
 - [Usage](#usage)
   - [From rescue to first login](#quick-start)
   - [Network designs](#network-designs)
+    - [PVE gateway, flat network](#pve-gateway)
+    - [Firewall gateway, optional subnetting](#firewall-gateway)
   - [Scripted installation](#automation)
 - [Storage layouts](#storage)
 - [Disk firmware and Secure Boot](#firmware)
 - [Network and repository settings](#network-repositories)
 - [Compatibility](#compatibility)
-- [Verification and recovery](#recovery)
-  - [Post-boot checks](#post-boot)
-  - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
   - [How do I choose the private IPv4 subnets during installation?](#choose-subnets)
   - [How do I change a private IPv4 subnet after installation?](#change-subnets)
+    - [With the PVE gateway (flat network)](#subnets-pve)
+    - [With the firewall gateway (optional subnetting)](#subnets-firewall)
   - [How do I expose a VM to the internet?](#publish-service)
+    - [With the PVE gateway (flat network)](#publish-pve)
+    - [With the firewall gateway (optional subnetting)](#publish-firewall)
   - [How do I add a workload subnet?](#workload-subnets)
+  - [How do I download the Proxmox VE ISO from another URL?](#iso-download-url)
+- [Troubleshooting](#troubleshooting)
+  - [Installation and boot errors](#install-boot-error)
+  - [Missing UEFI boot entries](#missing-uefi-entries)
 - [Contributing](#contributing)
 - [Licensing, copyright](#licensing-copyright)
   - [Trademarks](#trademarks)
 - [Author information](#author-information)
 
+
 ## Features<a id="features"></a>
 
-- **Install directly on the physical disks.** The tool starts a temporary
-  virtual machine (VM) in the rescue system itself and boots the official
-  Proxmox VE installer with the selected disks attached to the VM. After the
-  server reboots, the rescue system and the temporary VM are gone, and Proxmox
-  VE runs on the physical server.
-- **Configure the public uplink, private guest network, package sources and
-  management access before networking starts** on the first physical boot.
-- **Support for many disk layouts**.
-- Choose BIOS or UEFI for the disks independently of how rescue booted. With
-  ZFS, each disk's boot entries select the new pool by GUID, so another drive
-  can hold a pool with the same name.
+- Install over SSH using the original PVE ISOs, without Hetzner's `installimage`
+  or a remote console requested from support.
+- Use PVE as the guest gateway or route workloads through a firewall VM.
+- Install on a ZFS mirror (the default) or choose another disk layout.
+- Choose BIOS or UEFI for the installed disks independently of how rescue
+  booted.
+
 
 ## Demo<a id="demo"></a>
 
@@ -85,6 +102,7 @@ a TOML answer file before installing. Storage defaults to a ZFS mirror.
 &#160;
 [<img src="./assets/images/screenshots/pve-installer-hetzner-05-webui-access.png" alt="Screenshot: Choosing direct HTTPS, an allowlist or an SSH tunnel for web access" height="128" />](./assets/images/screenshots/pve-installer-hetzner-05-webui-access.png)
 <!-- rumdl-enable MD033 -->
+
 
 ## Installation<a id="installation"></a>
 
@@ -113,6 +131,7 @@ Please check that the server meets the requirements:
   target. Mounted partitions, active swap or other block devices using a disk
   prevent exclusive access in rescue.
 
+
 ## Usage<a id="usage"></a>
 
 ### From rescue to first login<a id="quick-start"></a>
@@ -130,7 +149,8 @@ Please check that the server meets the requirements:
 4. When installation succeeds, run `systemctl reboot`. Open the URL printed by
    the installer and sign in as `root@pam` with the password you set. See
    [web access](#network-repositories) for direct HTTPS and SSH tunnels, or
-   [troubleshooting](#installation-stopped) if SSH reports a changed host key.
+   [installation and boot errors](#install-boot-error) if SSH reports a changed
+   host key.
 
 ### Network designs<a id="network-designs"></a>
 
@@ -352,29 +372,20 @@ started and which boot mode the installed disks require.
 For example, if rescue used legacy PXE and you intend to boot the disks with
 UEFI, set `target-firmware = "uefi"` in `[installation]`. Before installing,
 confirm the server is configured to boot its disks in the selected mode.
-A BIOS target requires legacy boot support (CSM on UEFI
-hardware). Some Hetzner models support UEFI only.
-[Hetzner UEFI guide](https://docs.hetzner.com/robot/dedicated-server/operating-systems/uefi/)
+A BIOS target requires legacy boot support (CSM on UEFI hardware).
+[Some Hetzner models support UEFI only](https://docs.hetzner.com/robot/dedicated-server/operating-systems/uefi/).
 
-**Keep Secure Boot disabled for a UEFI target.** Hetzner documents that enabling
-it prevents Robot rescue from starting. Use the standard Proxmox boot chain
-with Secure Boot off. The UEFI installation uses
-temporary EFI variables and checks the fallback loader at `EFI/BOOT/BOOTX64.EFI`
-on each disk. Physical firmware decides whether to list these disks
-automatically. A Secure Boot deployment would require a verified signed boot
-chain on each member.
-[Hetzner Secure Boot guidance](https://docs.hetzner.com/robot/dedicated-server/operating-systems/uefi/#secure-boot-support)
+**Keep Secure Boot disabled for a UEFI target.** Enabling it
+[prevents Hetzner Robot rescue from starting](https://docs.hetzner.com/robot/dedicated-server/operating-systems/uefi/#secure-boot-support).
+The installer uses temporary EFI variables and checks the fallback loader at
+`EFI/BOOT/BOOTX64.EFI` on each disk. The server firmware determines whether
+those disks appear in its boot menu.
 
 If UEFI rescue reports Secure Boot **enabled**, both commands report a blocked
 installation and exit unsuccessfully. If EFI variables are unreadable, the plan
 reports **unknown**. Legacy BIOS rescue cannot observe the UEFI setting.
 In either case, check the setting in firmware before booting a UEFI target.
 
-For a BIOS target, the installer checks the MBR bootstrap, the GPT BIOS boot
-partition and the GRUB configuration on each disk. In both modes it reads the
-ZFS boot entries back and checks that they select the installed pool's GUID.
-For LVM targets it reads the installed filesystem, GRUB configuration, kernel
-and initramfs directly from the selected disk.
 
 ## Network and repository settings<a id="network-repositories"></a>
 
@@ -419,163 +430,11 @@ installation. Leave this command running and open <https://localhost:8006/>.
 ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@SERVER_IP
 ```
 
-When restoring VMs or containers, match each guest NIC to the bridge role shown
-in the installation plan. Attaching guests to the public bridge puts their MACs
-on the provider network and requires the corresponding Hetzner IP/MAC
-configuration. For guest filtering on schema 3 nodes, use the Proxmox nftables
-backend selected at first boot. Its rules run alongside the installer's
-forwarding table. On a remotely managed node, allow your administration source
-to reach SSH before enabling a default drop policy.
-[Hetzner networking](https://docs.hetzner.com/robot/dedicated-server/network/net-config-debian-ubuntu/)
-· [Proxmox firewall](https://pve.proxmox.com/pve-docs/chapter-pve-firewall.html)
-
 ## Compatibility<a id="compatibility"></a>
 
-By default, the packaged installer downloads the Proxmox VE 9.3-1 ISO. The 9.3-1
-and 9.2-1 images have passed BIOS and UEFI boot tests. Both gateway designs have
-been tested on PVE 9.2 and 9.3. The installer also recognizes the 9.1-1 image by
-checksum. That image remains untested. It recognizes the 9.0-1 checksum and
-stops before preparing that ISO. The native installer gained the interface-name
-pinning feature this tool requires in 9.1-1.
-[Proxmox answer-file format changes](https://pve.proxmox.com/wiki/Automated_Installation#Answer_file_format_changes)
+The installer accepts the Proxmox VE 9.1-1, 9.2-1 and 9.3-1 ISOs by checksum.
+The 9.0-1 ISO lacks the interface-name pinning required by the installer.
 
-To use local amd64 installation media, set `iso` to its path in
-`[installation]`. Both commands verify the local file by SHA-256
-before preparing the installation media or writing to disks. You can rename
-the ISO.
-
-To use a fleet mirror, set `PVE_INSTALL_HETZNER_ISO_BASE_URL` to the HTTPS
-directory containing the official ISOs under their original filenames. Use
-the same environment for preview and installation.
-
-```sh
-export PVE_INSTALL_HETZNER_ISO_BASE_URL='https://mirror.example.org/proxmox/iso/'
-pve-install-hetzner plan --answer-file node.toml
-pve-install-hetzner install --answer-file node.toml
-```
-
-`plan` shows the full download URL. `install` fetches that ISO and verifies
-the built-in SHA-256 for the selected release before erasing disks. A failed
-download or checksum stops installation. A local `installation.iso` takes
-precedence. Use a directory URL without credentials, a query or a fragment.
-
-The earlier standalone installer was tested with Proxmox VE 8.2-1 in Debian 12
-rescue VMs.
-
-The installer translates the reviewed settings into the native Proxmox answer
-file for the ISO's serial installer and pre-network first-boot service. The
-repository also pins the rescue APT signing key.
-[Proxmox automated installation](https://pve.proxmox.com/wiki/Automated_Installation)
-· [Official ISO and checksums](https://enterprise.proxmox.com/iso/)
-
-## Verification and recovery<a id="recovery"></a>
-
-### Post-boot checks<a id="post-boot"></a>
-
-Run these commands on the installed node in an SSH session
-(`ssh root@SERVER_IP` from your workstation) or in the Proxmox web shell.
-
-```sh
-pveversion
-if test -d /sys/firmware/efi; then echo UEFI; else echo BIOS; fi
-findmnt -n -o SOURCE,FSTYPE /
-ip -br address
-ip route
-ip -6 route
-ss -lnt
-systemctl --failed
-apt-get update
-```
-
-On a healthy installation, expect these results.
-
-- The firmware check prints `BIOS` or `UEFI` to match the selected disk boot
-  mode.
-- For a ZFS root, `zpool status -P rpool` shows the selected layout with all
-  intended members `ONLINE`. Use `proxmox-boot-tool status` to list the boot
-  partitions and `lsblk -o NAME,MODEL,SERIAL,UUID` to match them to disks.
-- For an LVM root, `findmnt` shows the chosen filesystem on
-  `/dev/mapper/pve-root`. Run `lvs -o vg_name,lv_name,devices` to check its
-  backing disk.
-- `ss -lnt` shows a wildcard listener on port 8006 for public or allowlisted
-  HTTPS, or `127.0.0.1:8006` for SSH tunnel access. For an allowlist, check
-  that HTTPS works from an allowed source and that another source is rejected.
-
-### Troubleshooting<a id="troubleshooting"></a>
-
-#### Installation stopped or the node is unreachable<a id="installation-stopped"></a>
-
-- **The installer stopped.** Check the error in the rescue terminal. If
-  `install` printed a serial log path (`/root/pve-console-*.log`), inspect that
-  file before rebooting. A fresh installation overwrites the selected disks.
-  Check the selection again before retrying.
-- **SSH reports a changed host key.** Rescue and the installed host have
-  different keys. Verify the installed host fingerprint from the Hetzner remote
-  console with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` before
-  accepting it.
-- **Proxmox booted, but SSH is unreachable.** From the Hetzner KVM console, run
-  `journalctl -b -u proxmox-first-boot-network-pre -u networking`. Compare the
-  MAC address of the pinned uplink and the routes on the public bridge with
-  the installation plan.
-- **The guest bridge has no router advertisements, or the firewall WAN gets no
-  lease.** Check `journalctl -b -u pve-install-hetzner-gateway`. First boot
-  installs `radvd` or `dnsmasq` when needed, so the node needs working DNS and
-  package repositories. After fixing the cause, run
-  `systemctl restart pve-install-hetzner-gateway`. Check `radvd` for the flat
-  network or `dnsmasq@zone0` for the firewall gateway.
-- **First boot reports a ZFS root-pool error.** The hook writes the network
-  and access settings before it pins the pool GUID for future kernel updates.
-  Inspect `journalctl -b -u proxmox-first-boot-network-pre`. Once you have
-  corrected the reported cause, run
-  `systemctl restart proxmox-first-boot-network-pre.service`.
-- **Another OS booted.** Use the firmware's one-time boot menu to select an
-  installation disk in the [planned firmware mode](#firmware).
-- **The mirror is missing from the boot menu.** Check the firmware mode on the
-  KVM console. For UEFI, confirm Secure Boot is disabled and follow the
-  [UEFI boot entry instructions](#missing-uefi-entries).
-
-To return to rescue, activate it again in Robot and reset the server. Save any
-rescue logs you need before rebooting. Files in rescue are temporary.
-
-#### The boot prompt reports two matching pools<a id="matching-pools"></a>
-
-On a server with two pools named `rpool`, an initramfs error saying
-`more than one matching pool` can come from an older disk's bootloader.
-At the prompt, `uname -r` and `cat /proc/cmdline` show which kernel and root
-argument actually started. Compare them with the new install's kernel and
-numeric pool GUID. In the one-time boot menu, select each target disk by model
-and port. Once both boot, put the two target disks first in the firmware's
-local disk order and keep Hetzner network boot first overall. On the Fujitsu
-D3401-H2 the local order is under **Boot → Hard Disk Drive BBS Priorities**.
-
-#### The mirror disks are missing from the UEFI boot menu<a id="missing-uefi-entries"></a>
-
-If a UEFI-only boot menu lists network boot but neither installed disk,
-boot **Linux rescue itself in UEFI mode**. On the tested D3401-H2, native
-UEFI network boot used **Advanced → Network Stack Configuration → IPv4 PXE
-Support** with the network stack enabled and **Launch CSM** disabled. Keep
-Secure Boot disabled. Check `/sys/firmware/efi` exists in rescue
-and identify each mirror disk by its serial number. On this installer's GPT
-layout, partition 2 on each disk is the EFI System Partition. Inspect existing
-firmware entries with `efibootmgr -v` and register each missing disk, using
-its actual whole-disk path in place of the examples.
-
-```sh
-efibootmgr --create-only --disk /dev/disk/by-id/ata-FIRST_DISK_SERIAL \
-    --part 2 --label 'Proxmox mirror A' --loader '\EFI\BOOT\BOOTX64.EFI'
-efibootmgr --create-only --disk /dev/disk/by-id/ata-SECOND_DISK_SERIAL \
-    --part 2 --label 'Proxmox mirror B' --loader '\EFI\BOOT\BOOTX64.EFI'
-efibootmgr -v
-```
-
-Match each entry's GPT partition UUID against `lsblk -o NAME,SERIAL,PARTUUID`.
-Use `efibootmgr --bootorder` with **this server's** entry numbers, ordered
-with IPv4 PXE first, then both mirror entries. Preserve any other entries you
-still want available. Use `efibootmgr --bootnext` with one entry number to
-test a particular disk for one boot. After reboot, check `efibootmgr -v` again.
-On the tested Fujitsu, the firmware grouped the network entries together.
-`bootctl status` identifies the EFI partition that loaded systemd-boot.
-[Debian efibootmgr manual](https://manpages.debian.org/efibootmgr.8)
 
 ## FAQ<a id="faq"></a>
 
@@ -595,39 +454,39 @@ the second usable address by DHCP. Choose each workload LAN's subnet on the
 firewall VM when you configure it. Pick ranges that do not overlap each other
 or networks you reach over a VPN.
 
+
 ### How do I change a private IPv4 subnet after installation?<a id="change-subnets"></a>
 
-An answer file applies at installation time. On a running server, change the
-network where its gateway lives.
+#### With the PVE gateway (flat network)<a id="subnets-pve"></a>
 
-- **PVE gateway, guest LAN.** On PVE, change the guest bridge's IPv4 address
-  and prefix in `/etc/network/interfaces`. For example, use `192.168.210.1/24`
-  on `vmbr0` for the subnet `192.168.210.0/24`. For schema 3, replace the
-  old subnet in `/etc/pve-install-hetzner/gateway.nft` and update any guest
-  addresses in `publish-ipv4.nft`, then
-  [check and load the nftables rules](#publish-service).
-  On schema 1 or 2 installations, update the IPv4 NAT rules in
-  `/etc/network/interfaces`. Reload the interfaces with `ifreload -a` and
-  update guests' addresses and default gateways.
-- **Firewall gateway, workload LAN.** Change the LAN interface address, DHCP
-  range and any address-specific rules on the firewall VM. Renew guest leases
-  and update statically configured guests. The same PVE VNet (such as `lan0`)
-  still connects those VMs.
-- **Firewall gateway, WAN transit.** Schedule a brief outage for the firewall.
-  In **Datacenter → SDN**, remove the old WAN IP mapping in **IPAM** and
-  replace the subnet on `fw0wan` under **VNets**. For `192.168.198.0/30`,
-  set the gateway to `192.168.198.1` and both DHCP range endpoints to
-  `192.168.198.2`. Keep SDN's **SNAT** disabled. Apply the SDN changes and
-  map the firewall WAN MAC to the new lease in IPAM. In
-  `/etc/pve-install-hetzner/gateway.nft`, replace each occurrence of the old
-  WAN address with the new one. Check and load the rules, then renew
-  the appliance's WAN lease. Verify outbound access from a workload and test
-  any published service from outside.
-  [Proxmox IP address management](https://pve.proxmox.com/pve-docs/chapter-pvesdn.html#pvesdn_ipam_plugin_pveipam)
+On PVE, change the guest bridge address in `/etc/network/interfaces`. For
+example, set `vmbr0` to `192.168.210.1/24` and use that address as the guests'
+default gateway. For schema 3, update the subnet in
+`/etc/pve-install-hetzner/gateway.nft` and any guest addresses in
+`publish-ipv4.nft`, then [check and load the rules](#publish-pve). For
+earlier schemas, edit the NAT rules in `/etc/network/interfaces`. Apply the
+bridge change with `ifreload -a` and update the guests' addresses and routes.
+
+#### With the firewall gateway (optional subnetting)<a id="subnets-firewall"></a>
+
+- To change a **workload LAN**, update its interface address, DHCP range and
+  address-specific rules on the firewall VM. Renew guest leases and update
+  static addresses and gateways. Guests stay attached to the same VNet.
+- To change the **WAN transit subnet**, schedule a brief firewall outage. In
+  **Datacenter → SDN → IPAM**, remove the old firewall WAN mapping. Under
+  **VNets**, replace the subnet on `fw0wan`. For `192.168.198.0/30`, use
+  `192.168.198.1` as the gateway and `192.168.198.2` for both DHCP range
+  endpoints. Leave SDN SNAT disabled. Apply the changes and map the WAN MAC to
+  the new lease in IPAM. On PVE, replace the old WAN address throughout
+  `/etc/pve-install-hetzner/gateway.nft` and load the checked rules. Renew the
+  firewall's WAN lease, then test outbound access and any published services.
+
 
 ### How do I expose a VM to the internet?<a id="publish-service"></a>
 
-**PVE gateway.** Give the workload a stable address. For HTTPS over IPv4, point
+#### With the PVE gateway (flat network)<a id="publish-pve"></a>
+
+Give the workload a stable address. For HTTPS over IPv4, point
 its DNS `A` record at the host's public address. On PVE, add a DNAT rule to
 `/etc/pve-install-hetzner/publish-ipv4.nft`, substituting your addresses and
 bridge name. The forwarding policy permits connections published this way.
@@ -651,15 +510,18 @@ guest firewall rules, then test from outside the server.
 nft -c -f /etc/pve-install-hetzner/gateway.nft && nft -f /etc/pve-install-hetzner/gateway.nft
 ```
 
-**Firewall gateway.** Point the `A` record at the host's public IPv4 address. On
+#### With the firewall gateway (optional subnetting)<a id="publish-firewall"></a>
+
+Point the `A` record at the host's public IPv4 address. On
 the appliance, forward TCP 443 to the workload, or run a reverse proxy that
 serves the application. For IPv6, point `AAAA` at a routed service address.
 Allow HTTPS to the guest that owns it, or assign it to the reverse proxy.
 
 ### How do I add a workload subnet?<a id="workload-subnets"></a>
 
-Use the firewall gateway. For example, configure `192.168.200.1/24` on the
-appliance's `lan0` interface. To add `192.168.201.0/24`:
+Use the **firewall gateway** to route traffic between workload LANs. For
+example, if `lan0` uses `192.168.200.0/24`, add `192.168.201.0/24` on
+`lan1` as follows.
 
 1. In **Datacenter → SDN**, create VNet `lan1` in `zone0` and apply the change.
 2. Add a NIC on `lan1` to the firewall VM. Assign it `192.168.201.1/24` in the
@@ -667,11 +529,74 @@ appliance's `lan0` interface. To add `192.168.201.0/24`:
 3. Attach workloads for the new subnet to `lan1`. PVE needs no address on either
    workload LAN.
 
+### How do I download the Proxmox VE ISO from another URL?<a id="iso-download-url"></a>
+
+Set `PVE_INSTALL_HETZNER_ISO_BASE_URL` to an HTTPS directory containing the
+official ISOs under their original filenames. Use a URL without credentials,
+a query or a fragment.
+
+```sh
+export PVE_INSTALL_HETZNER_ISO_BASE_URL='https://mirror.example.org/proxmox/iso/'
+pve-install-hetzner plan --answer-file node.toml
+pve-install-hetzner install --answer-file node.toml
+```
+
+`plan` shows the resolved URL. `install` downloads the ISO and checks its
+SHA-256 before erasing disks. To use a local ISO instead, set `iso` in
+`[installation]` to its path. Both commands verify a local ISO by checksum.
+
+
+## Troubleshooting<a id="troubleshooting"></a>
+
+### Installation and boot errors<a id="install-boot-error"></a>
+
+- **The installer stopped.** Read the error in rescue and inspect the serial
+  log (`/root/pve-console-*.log`) before rebooting. Recheck the selected disks
+  before retrying.
+- **SSH reports a changed host key.** Rescue and the installed host have
+  different keys. Use a Hetzner remote console to verify the fingerprint with
+  `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` before accepting it.
+- **Proxmox booted, but SSH is unreachable.** Request a remote console from
+  Hetzner support. Run
+  `journalctl -b -u proxmox-first-boot-network-pre -u networking` and compare
+  the uplink MAC address and public routes with the plan.
+- **First boot reports a ZFS root-pool error.** Inspect
+  `journalctl -b -u proxmox-first-boot-network-pre`. Correct the reported
+  cause, then run `systemctl restart proxmox-first-boot-network-pre.service`.
+- **Another OS booted.** Use the firmware's one-time boot menu to select an
+  installation disk in the [planned firmware mode](#firmware).
+
+### Missing UEFI boot entries<a id="missing-uefi-entries"></a>
+
+If the firmware lists network boot but neither mirror disk, request a remote
+console from Hetzner support. Check that the server is in UEFI mode with Secure
+Boot disabled. Boot Linux rescue in UEFI mode and confirm `/sys/firmware/efi`
+exists. Run `efibootmgr -v` to inspect the boot entries. Register each missing
+disk using its actual path by serial number. On this installer's GPT layout,
+partition 2 is the EFI System Partition.
+
+```sh
+efibootmgr --create-only --disk /dev/disk/by-id/ata-FIRST_DISK_SERIAL \
+    --part 2 --label 'Proxmox mirror A' --loader '\EFI\BOOT\BOOTX64.EFI'
+efibootmgr --create-only --disk /dev/disk/by-id/ata-SECOND_DISK_SERIAL \
+    --part 2 --label 'Proxmox mirror B' --loader '\EFI\BOOT\BOOTX64.EFI'
+efibootmgr -v
+```
+
+Match each entry's GPT partition UUID against `lsblk -o NAME,SERIAL,PARTUUID`.
+Use `efibootmgr --bootorder` with this server's entry numbers. Keep IPv4 PXE
+first, followed by the mirror disks and any other entries you need. To test
+one disk for a single boot, use `efibootmgr --bootnext` with its entry number.
+After reboot, `bootctl status` identifies the EFI partition that loaded
+systemd-boot.
+
+
 ## Contributing<a id="contributing"></a>
 
 See the [contribution guide](./CONTRIBUTING.md) to report issues or submit
 changes. To report a vulnerability privately, follow the
 [security policy](./SECURITY.md).
+
 
 ## Licensing, copyright<a id="licensing-copyright"></a>
 

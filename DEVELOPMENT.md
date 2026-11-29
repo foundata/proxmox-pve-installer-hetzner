@@ -195,8 +195,11 @@ referencing the root credential file or pipe and pass `--unattended`.
 
 For a physical boot, select the installed disk in the firmware menu. For a ZFS
 mirror, select each member in turn. After each boot, log in with the supplied
-SSH key and run the [post-boot checks](./README.md#post-boot). On a UEFI mirror,
-match the partition shown by `bootctl status` to the selected disk's `PARTUUID`.
+SSH key. Check the root filesystem with `findmnt /` and failed services with
+`systemctl --failed`. For ZFS, verify the pool members with
+`zpool status -P rpool`. For LVM, check the backing disk with
+`lvs -o lv_name,devices`. On a UEFI mirror, match the partition shown by
+`bootctl status` to the disk's `PARTUUID`.
 If a disk is missing from the menu, follow the
 [UEFI boot entry instructions](./README.md#missing-uefi-entries).
 
