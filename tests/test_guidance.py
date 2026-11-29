@@ -187,6 +187,36 @@ def test_legacy_network_defaults_survive_review_and_save(
     assert args.guest_ipv6 == "2001:db8:1:2::/80"
 
 
+def test_settings_menu_aligns_values_across_groups(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    args = settings(
+        fqdn="pve.example.org",
+        email="ops@example.org",
+        ssh_public_key=KEY,
+        disk=[d[0] for d in DISKS],
+        gateway="firewall-vm",
+    )
+    guide(args, interactive=False)
+    args.disk = []
+    with patch("builtins.input", return_value="continue"):
+        guidance.edit_settings(args, None, None, lambda: DISKS)
+    lines = capsys.readouterr().err.splitlines()
+    columns = []
+    for label, value in (
+        ("Fully qualified hostname", "pve.example.org"),
+        ("Installation disks (in order)", "none"),
+        ("Firewall transit IPv4 subnet", "192.168.199.0/30"),
+        ("Timezone", "UTC"),
+    ):
+        line = next(line for line in lines if label in line)
+        assert line.endswith(value)
+        start = line.rindex(value)
+        assert start >= line.index(label) + len(label) + 2
+        columns.append(start)
+    assert len(set(columns)) == 1
+
+
 def test_choose_firewall_gateway_and_switch_back_preserves_drafts(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

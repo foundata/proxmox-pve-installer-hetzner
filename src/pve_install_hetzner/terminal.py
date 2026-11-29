@@ -233,11 +233,12 @@ def choose(
         key = result[0]
     else:
         group = ""
+        number_width = len(str(len(rows)))
         for i, row in enumerate(rows, 1):
             if row.group and row.group != group:
                 tell(row.group)
             group = row.group
-            tell(f"  {i}. {row.label}")
+            tell(f"  {i:{number_width}}. {row.label}")
         default_number = next(
             str(i) for i, row in enumerate(rows, 1) if row.key == default
         )

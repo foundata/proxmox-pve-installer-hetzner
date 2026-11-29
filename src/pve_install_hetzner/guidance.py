@@ -175,6 +175,7 @@ _LABELS = {
     "timezone": "Timezone",
     "repository": "Package repository",
 }
+_SETTING_LABEL_WIDTH = max(map(len, _LABELS.values()))
 _CHOICES = {
     "web_access": tuple(WEB_ACCESS),
     "layout": tuple(LAYOUTS),
@@ -261,7 +262,7 @@ def _setting_label(args: argparse.Namespace, name: str) -> str:
         value = getattr(args, name)
         if isinstance(value, list):
             value = " ".join(map(str, value))
-    return f"{label:24} {value or ('download' if name == 'iso' else 'none')}"
+    return f"{label:{_SETTING_LABEL_WIDTH}}  {value or ('download' if name == 'iso' else 'none')}"
 
 
 def _choose_version(args: argparse.Namespace) -> str | None:
