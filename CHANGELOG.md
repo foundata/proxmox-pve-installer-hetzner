@@ -18,6 +18,8 @@ and the project adheres to
 
 - Always include SSH tunnel instructions after installation, including when
   direct HTTPS access is enabled.
+- Show reported NVMe endurance usage during disk review, including values
+  below the 100% warning threshold.
 
 ### Fixed
 

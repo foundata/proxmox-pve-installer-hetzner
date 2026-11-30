@@ -21,19 +21,25 @@ def _counter(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def nvme_warnings(log: dict[str, Any]) -> list[str]:
-    """Interpret the NVMe fields common to smartctl and nvme-cli."""
+def nvme_health(log: dict[str, Any]) -> tuple[list[str], str]:
+    """Return NVMe warnings and an endurance observation for the health summary."""
     warnings = []
-    for field, label, threshold in (
-        ("critical_warning", "critical warning", 1),
-        ("media_errors", "media errors", 1),
-        ("percentage_used", "estimated endurance used (%)", 100),
-        ("percent_used", "estimated endurance used (%)", 100),
+    for field, label in (
+        ("critical_warning", "critical warning"),
+        ("media_errors", "media errors"),
     ):
         value = _counter(log.get(field))
-        if value is not None and value >= threshold:
+        if value:
             warnings.append(f"{label}: {value}")
-    return warnings
+    for field in ("percentage_used", "percent_used"):
+        used = _counter(log.get(field))
+        if used is not None:
+            endurance = f"estimated endurance used: {used}%"
+            if used >= 100:
+                warnings.append(endurance)
+                return warnings, ""
+            return warnings, f" · {endurance}"
+    return warnings, ""
 
 
 def _smartctl_health(status: int, stdout: bytes) -> str | None:
@@ -51,9 +57,11 @@ def _smartctl_health(status: int, stdout: bytes) -> str | None:
     passed = overall.get("passed") if isinstance(overall, dict) else None
     if passed is False:
         warnings.append("SMART health check failed")
+    endurance = ""
     nvme = data.get("nvme_smart_health_information_log")
     if isinstance(nvme, dict):
-        warnings.extend(nvme_warnings(nvme))
+        findings, endurance = nvme_health(nvme)
+        warnings.extend(findings)
     ata = data.get("ata_smart_attributes")
     table = ata.get("table") if isinstance(ata, dict) else None
     if isinstance(table, list):
@@ -66,9 +74,9 @@ def _smartctl_health(status: int, stdout: bytes) -> str | None:
                 label = attr.get("name") or f"ATA attribute {attr['id']}"
                 warnings.append(f"{label}: {value}")
     if warnings:
-        return "WARNING: " + ", ".join(warnings)
+        return "WARNING: " + ", ".join(warnings) + endurance
     if status == 0 and passed is True:
-        return "SMART health check passed"
+        return "SMART health check passed" + endurance
     return None
 
 
@@ -99,9 +107,9 @@ def disk_health(disk: Path) -> str:
         except (OSError, subprocess.SubprocessError, ValueError):
             log = None
         if isinstance(log, dict):
-            warnings = nvme_warnings(log)
+            warnings, endurance = nvme_health(log)
             if warnings:
-                return "WARNING: " + ", ".join(warnings)
+                return "WARNING: " + ", ".join(warnings) + endurance
             if _counter(log.get("critical_warning")) == 0:
-                return "NVMe health log reports no critical warning"
+                return "NVMe health log reports no critical warning" + endurance
     return "Drive health unavailable (the controller may hide member health)"
