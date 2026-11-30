@@ -108,7 +108,7 @@ flowchart TD
 
 [![PyPI package version](https://img.shields.io/pypi/v/pve-install-hetzner.svg?logo=pypi)](https://pypi.org/project/pve-install-hetzner)
 
-The CLI runs as root in Hetzner's rescue system (Debian 13 (Trixie) or newer).
+The CLI runs as root in Hetzner's Debian 13 (Trixie) rescue system.
 Activate **Linux 64-bit** rescue in Hetzner Robot, reboot the server and connect
 with `ssh -t root@SERVER_IP`. Install the CLI in rescue using Debian's pipx.
 
