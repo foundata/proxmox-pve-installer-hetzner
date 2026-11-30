@@ -14,6 +14,10 @@ and the project adheres to
 
 ## [Unreleased]
 
+- Nothing worth mentioning right now.
+
+## [3.0.1] - 2026-11-30
+
 ### Changed
 
 - Always include SSH tunnel instructions after installation, including when
@@ -139,7 +143,8 @@ and the project adheres to
 
 - All functionality and files.
 
-[Unreleased]: https://github.com/foundata/proxmox-pve-installer-hetzner/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/foundata/proxmox-pve-installer-hetzner/compare/v3.0.1...HEAD
+[3.0.1]: https://github.com/foundata/proxmox-pve-installer-hetzner/releases/tag/v3.0.1
 [3.0.0]: https://github.com/foundata/proxmox-pve-installer-hetzner/releases/tag/v3.0.0
 [2.1.1]: https://github.com/foundata/proxmox-pve-installer-hetzner/releases/tag/v2.1.1
 [2.1.0]: https://github.com/foundata/proxmox-pve-installer-hetzner/releases/tag/v2.1.0
