@@ -14,7 +14,15 @@ and the project adheres to
 
 ## [Unreleased]
 
-- Nothing worth mentioning right now.
+### Changed
+
+- Always include SSH tunnel instructions after installation, including when
+  direct HTTPS access is enabled.
+
+### Fixed
+
+- Select a first-login HTTPS address that matches the web allowlist's IP
+  families with either network design. Use SSH when no matching address exists.
 
 ## [3.0.0] - 2026-11-29
 

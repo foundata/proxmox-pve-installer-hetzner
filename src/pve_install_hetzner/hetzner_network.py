@@ -495,6 +495,7 @@ iface {guest_bridge} inet static
         interfaces + "\nsource /etc/network/interfaces.d/*\n",
         sysctl,
         tuple(routing),
+        management_ipv6=str(ipv6[0].ip) if ipv6 else None,
     )
 
 

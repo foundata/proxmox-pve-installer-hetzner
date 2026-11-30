@@ -294,12 +294,14 @@ def selected_network(args: argparse.Namespace) -> NetworkPlan:
 def management_endpoints(
     args: argparse.Namespace, network: NetworkPlan
 ) -> tuple[str | None, str | None]:
-    """Find host addresses that reach the web UI and SSH after destination NAT."""
+    """Find host addresses compatible with the web allowlist and port forwarding."""
     direct = args.web_access != "ssh-tunnel"
-    if getattr(args, "gateway", None) != "firewall-vm":
-        return network.address if direct else None, network.address
     public6 = network.management_ipv6
-    ports = args.host_tcp_ports
+    ports = (
+        args.host_tcp_ports
+        if getattr(args, "gateway", None) == "firewall-vm"
+        else (22, 8006)
+    )
     ssh = network.address if 22 in ports else public6
     web = None
     if direct:
@@ -325,6 +327,36 @@ def management_endpoints(
             "ipv6",
         )
     return web, ssh
+
+
+def print_login_instructions(args: argparse.Namespace, network: NetworkPlan) -> None:
+    """Show direct HTTPS access when available and an SSH tunnel in every mode."""
+    reboot = terminal.style("Reboot the server.", "1", stream=sys.stdout)
+    print(f"\nInstaller finished. {reboot}")
+    web, ssh = management_endpoints(args, network)
+    if web:
+        authority = f"[{web}]" if ":" in web else web
+        source = (
+            f" from an allowed source ({', '.join(args.web_allow_from)})"
+            if args.web_access == "allowlist"
+            else ""
+        )
+        print(f"Open https://{authority}:8006/ in your workstation's browser{source}.")
+    if args.web_access == "ssh-tunnel":
+        print("The web interface is restricted to loopback.")
+    if ssh is None:
+        ssh = "PVE_MANAGEMENT_ADDRESS"
+        print(
+            "\nTCP 22 on the public IPv4 address is forwarded to the firewall VM.\n"
+            "Replace PVE_MANAGEMENT_ADDRESS with a reachable PVE address before using this tunnel."
+        )
+    print(
+        "\nTo connect through SSH, run on your workstation:\n"
+        f"ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@{ssh}\n"
+        "Use the private key matching the public key you supplied during installation.\n"
+        "Leave the tunnel open and browse to https://localhost:8006/."
+    )
+    print("\nSign in as root@pam with the root password you set during installation.")
 
 
 def planned_files(args: argparse.Namespace, network: NetworkPlan) -> dict[str, str]:
@@ -877,27 +909,7 @@ def main() -> None:
         install(args, disks, network, files, key, hashed, target, release=release)
         terminal.phase("Checking installed boot files")
         verify_installation(args.layout, [path for path, _ in disks], target)
-    reboot = terminal.style("Reboot the server.", "1", stream=sys.stdout)
-    print(f"\nInstaller finished. {reboot}")
-    web, ssh = management_endpoints(args, network)
-    if web:
-        authority = f"[{web}]" if ":" in web else web
-        source = (
-            f" from an allowed source ({', '.join(args.web_allow_from)})"
-            if args.web_access == "allowlist"
-            else ""
-        )
-        print(f"Open https://{authority}:8006/ in your workstation's browser{source}.")
-    if ssh and (args.web_access != "public" or not web):
-        if args.web_access == "ssh-tunnel":
-            print("The web interface is restricted to loopback.")
-        print(
-            "\nTo connect through SSH, run on your workstation:\n"
-            f"ssh -i ~/.ssh/your-private-key -N -L 127.0.0.1:8006:127.0.0.1:8006 root@{ssh}\n"
-            "Use the private key matching the public key you supplied during installation.\n"
-            "Leave the tunnel open and browse to https://localhost:8006/."
-        )
-    print("\nSign in as root@pam with the root password you set during installation.")
+    print_login_instructions(args, network)
 
 
 def interrupted(signum: int, _frame: FrameType | None) -> None:

@@ -68,6 +68,7 @@ class FirmwareCliTest(unittest.TestCase):
             interfaces="interfaces",
             sysctl="",
             ipv6_mode=None,
+            management_ipv6=None,
             files={},
         )
         network.preview.return_value = "nic0 on vmbr0"
@@ -270,7 +271,6 @@ class FirmwareCliTest(unittest.TestCase):
                     self.assertIn("Direct HTTPS on all host addresses", plan)
                     self.assertIn("Environment=PVE_WEB_ACCESS=public", files[override])
                     self.assertIn("https://192.0.2.1:8006/", result)
-                    self.assertNotIn(" -L ", result)
                 elif mode == "allowlist":
                     self.assertIn("from an allowed source (192.0.2.10).", result)
                     self.assertIn("https://192.0.2.1:8006/", result)
@@ -278,14 +278,13 @@ class FirmwareCliTest(unittest.TestCase):
                     self.assertIn("SSH tunnel only (loopback)", plan)
                     self.assertNotIn(override, files)
                     self.assertNotIn("https://192.0.2.1:8006/", result)
-                if mode != "public":
-                    self.assertIn("\n\nTo connect through SSH", result)
-                    self.assertIn(
-                        "ssh -i ~/.ssh/your-private-key -N -L "
-                        "127.0.0.1:8006:127.0.0.1:8006 root@192.0.2.1",
-                        result,
-                    )
-                    self.assertIn("https://localhost:8006/", result)
+                self.assertIn("\n\nTo connect through SSH", result)
+                self.assertIn(
+                    "ssh -i ~/.ssh/your-private-key -N -L "
+                    "127.0.0.1:8006:127.0.0.1:8006 root@192.0.2.1",
+                    result,
+                )
+                self.assertIn("https://localhost:8006/", result)
 
     def test_secure_boot_enabled_blocks_install_even_with_bios_override(self) -> None:
         self.detect.return_value = ("uefi", "enabled")

@@ -462,6 +462,7 @@ def test_reviewed_gateway_reloads_identically(
 
 def test_login_instructions_follow_reserved_management_ports(
     rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from pve_install_hetzner import cli
     from pve_install_hetzner.gateway import GatewaySettings
@@ -479,6 +480,11 @@ def test_login_instructions_follow_reserved_management_ports(
     assert cli.management_endpoints(args, network) == (None, network.address)
     args.host_tcp_ports = [8006]
     assert cli.management_endpoints(args, network) == (network.address, None)
+    cli.print_login_instructions(args, network)
+    output = capsys.readouterr().out
+    assert f"Open https://{network.address}:8006/" in output
+    assert "root@PVE_MANAGEMENT_ADDRESS" in output
+    assert "TCP 22 on the public IPv4 address is forwarded to the firewall VM" in output
     args.web_access = "ssh-tunnel"
     with pytest.raises(ValueError, match="no remote management path"):
         cli.management_endpoints(args, network)
@@ -495,3 +501,72 @@ def test_login_instructions_follow_reserved_management_ports(
         topology=GatewaySettings(gateway="firewall-vm"),
     )
     assert cli.management_endpoints(args, dual) == (None, "2001:db8::2")
+    cli.print_login_instructions(args, dual)
+    output = capsys.readouterr().out
+    assert "root@2001:db8::2" in output
+    assert "Open https://" not in output
+
+
+@pytest.mark.parametrize("gateway", [None, "pve", "firewall-vm"])
+@pytest.mark.parametrize(
+    ("mode", "sources", "ipv6", "web"),
+    [
+        ("public", [], True, "203.0.113.7"),
+        ("ssh-tunnel", [], True, None),
+        ("allowlist", ["198.51.100.0/24"], True, "203.0.113.7"),
+        ("allowlist", ["2001:db8:1::/64"], True, "[2001:db8::2]"),
+        ("allowlist", ["2001:db8:1::/64"], False, None),
+        ("allowlist", ["::ffff:198.51.100.7"], True, "203.0.113.7"),
+        ("allowlist", ["::ffff:0:0/96"], True, "203.0.113.7"),
+        ("allowlist", ["::/0"], True, "[2001:db8::2]"),
+        ("allowlist", ["2001:db8:1::/64", "198.51.100.7"], True, "203.0.113.7"),
+    ],
+)
+def test_login_instructions_respect_web_sources(
+    rescue: tuple[list[net.Link], list[net.Route], list[net.Route]],
+    capsys: pytest.CaptureFixture[str],
+    gateway: str | None,
+    mode: str,
+    sources: list[str],
+    ipv6: bool,
+    web: str | None,
+) -> None:
+    from pve_install_hetzner import cli
+    from pve_install_hetzner.gateway import GatewaySettings
+
+    links, _, routes = rescue
+    if ipv6:
+        links[1]["addr_info"].append(
+            {
+                "local": "2001:db8::2",
+                "prefixlen": 64,
+                "family": "inet6",
+                "scope": "global",
+            }
+        )
+        routes.append({"dev": "enp1s0", "gateway": "fe80::1"})
+    network = net.network_config(
+        SUBNET,
+        None,
+        uplink_bridge="hetzwan0",
+        guest_bridge="lan0",
+        topology=GatewaySettings(gateway=gateway) if gateway else None,
+    )
+    args = argparse.Namespace(
+        gateway=gateway,
+        host_tcp_ports=[22, 8006],
+        web_access=mode,
+        web_allow_from=sources,
+    )
+    cli.print_login_instructions(args, network)
+    output = capsys.readouterr().out
+    if web is None:
+        assert "Open https://" not in output
+    else:
+        assert f"Open https://{web}:8006/" in output
+    assert (
+        "ssh -i ~/.ssh/your-private-key -N -L "
+        "127.0.0.1:8006:127.0.0.1:8006 root@203.0.113.7" in output
+    )
+    assert "browse to https://localhost:8006/" in output
+    assert "Sign in as root@pam" in output
